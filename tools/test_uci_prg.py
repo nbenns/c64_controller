@@ -1,0 +1,499 @@
+#!/usr/bin/env python3
+"""Execute c64/engine.prg on a minimal 6502 CPU against a UCI Network Target ($03) model.
+
+The UCI model implements the official state machine and Network Target commands from
+https://1541u-documentation.readthedocs.io/en/latest/uci/network_target.html
+This catches control-flow, state-machine and packet-offset bugs before hardware runs.
+"""
+
+import os
+import struct
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from host.streamer import build_packet, chunk_flip, chunk_mem_write, chunk_ping, chunk_sid_frame, build_sid_registers, chunk_raster_list
+
+PRG_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "c64", "engine.prg")
+
+
+class CPU:
+    def __init__(self, mem: bytearray, io=None):
+        self.mem = mem
+        self.io = io
+        self.a = self.x = self.y = 0
+        self.sp = 0xFD
+        self.pc = 0x080D
+        self.c = self.z = self.i = self.d = False
+        self.irq_req = False
+        self.cycles = 0
+
+    def get_flag(self, f):
+        return f
+
+    def read(self, addr):
+        addr &= 0xFFFF
+        if self.io and addr in self.io.read_hooks:
+            return self.io.read_hooks[addr]()
+        return self.mem[addr]
+
+    def write(self, addr, value):
+        addr &= 0xFFFF
+        value &= 0xFF
+        if self.io and addr in self.io.write_hooks:
+            self.io.write_hooks[addr](value)
+        self.mem[addr] = value
+
+    def pull(self):
+        self.sp = (self.sp + 1) & 0xFF
+        return self.read(0x0100 | self.sp)
+
+    def push(self, value):
+        self.write(0x0100 | self.sp, value)
+        self.sp = (self.sp - 1) & 0xFF
+
+    def fetch(self):
+        v = self.read(self.pc)
+        self.pc = (self.pc + 1) & 0xFFFF
+        return v
+
+    def fetch16(self):
+        lo = self.fetch()
+        return lo | (self.fetch() << 8)
+
+    def set_nz(self, v):
+        self.z = (v & 0xFF) == 0
+
+    def step(self):
+        # Fake 50 Hz raster IRQ (every ~20000 cycles)
+        if self.cycles > 0 and self.cycles % 20000 == 0:
+            if self.io and self.io.vic.get("d01a", 0) & 0x01:
+                self.irq_req = True
+
+        # Trigger IRQ on vector if requested
+        if self.irq_req and not self.i:
+            self.push(self.pc >> 8)
+            self.push(self.pc & 0xFF)
+            status = 0x20
+            if self.c: status |= 0x01
+            if self.z: status |= 0x02
+            if self.i: status |= 0x04
+            if self.d: status |= 0x08
+            status |= 0x10  # B flag is 0 for hardware IRQ, but wait, usually bits 4/5 are pushed as 0/1 for HW IRQ.
+            self.push(status)
+            self.i = True
+            self.pc = self.read(0xFFFE) | (self.read(0xFFFF) << 8)
+            self.irq_req = False
+
+        op = self.fetch()
+        self.cycles += 1
+
+        if op == 0xA9:  # LDA imm
+            self.a = self.fetch(); self.set_nz(self.a)
+        elif op == 0xA5:  # LDA zp
+            self.a = self.read(self.fetch()); self.set_nz(self.a)
+        elif op == 0xAD:  # LDA abs
+            self.a = self.read(self.fetch16()); self.set_nz(self.a)
+        elif op == 0xBD:  # LDA abs,X
+            base = self.fetch16(); self.a = self.read((base + self.x) & 0xFFFF); self.set_nz(self.a)
+        elif op == 0xB9:  # LDA abs,Y
+            base = self.fetch16(); self.a = self.read((base + self.y) & 0xFFFF); self.set_nz(self.a)
+        elif op == 0xB1:  # LDA (zp),Y
+            zp = self.fetch(); ptr = self.read(zp) | (self.read((zp + 1) & 0xFF) << 8)
+            self.a = self.read((ptr + self.y) & 0xFFFF); self.set_nz(self.a)
+        elif op == 0x85:  # STA zp
+            self.write(self.fetch(), self.a)
+        elif op == 0x8D:  # STA abs
+            self.write(self.fetch16(), self.a)
+        elif op == 0x9D:  # STA abs,X
+            base = self.fetch16(); self.write((base + self.x) & 0xFFFF, self.a)
+        elif op == 0x99:  # STA abs,Y
+            base = self.fetch16(); self.write((base + self.y) & 0xFFFF, self.a)
+        elif op == 0x91:  # STA (zp),Y
+            zp = self.fetch(); ptr = self.read(zp) | (self.read((zp + 1) & 0xFF) << 8)
+            self.write((ptr + self.y) & 0xFFFF, self.a)
+        elif op == 0xA2:  # LDX imm
+            self.x = self.fetch(); self.set_nz(self.x)
+        elif op == 0xA6:  # LDX zp
+            self.x = self.read(self.fetch()); self.set_nz(self.x)
+        elif op == 0xAE:  # LDX abs
+            self.x = self.read(self.fetch16()); self.set_nz(self.x)
+        elif op == 0xA0:  # LDY imm
+            self.y = self.fetch(); self.set_nz(self.y)
+        elif op == 0xA4:  # LDY zp
+            self.y = self.read(self.fetch()); self.set_nz(self.y)
+        elif op == 0xAC:  # LDY abs
+            self.y = self.read(self.fetch16()); self.set_nz(self.y)
+        elif op == 0xBC:  # LDY abs,X
+            base = self.fetch16(); self.y = self.read((base + self.x) & 0xFFFF); self.set_nz(self.y)
+        elif op == 0x86:  # STX zp
+            self.write(self.fetch(), self.x)
+        elif op == 0x84:  # STY zp
+            self.write(self.fetch(), self.y)
+        elif op == 0x69:  # ADC imm
+            imm = self.fetch()
+            s = self.a + imm + (1 if self.c else 0)
+            if self.d:
+                lo = (self.a & 0x0F) + (imm & 0x0F) + (1 if self.c else 0)
+                if lo > 9: lo += 6
+                hi = (self.a >> 4) + (imm >> 4) + (1 if lo > 0x0F else 0)
+                s = ((hi & 0x0F) << 4) | (lo & 0x0F)
+                self.c = hi > 9
+            else:
+                self.c = s > 0xFF
+            self.a = s & 0xFF; self.set_nz(self.a)
+        elif op == 0xE9:  # SBC imm
+            imm = self.fetch()
+            s = self.a - imm - (0 if self.c else 1)
+            self.c = s >= 0
+            self.a = s & 0xFF; self.set_nz(self.a)
+        elif op == 0xC9:  # CMP imm
+            v = self.a - self.fetch(); self.c = v >= 0; self.set_nz(v)
+        elif op == 0xC5:  # CMP zp
+            v = self.a - self.read(self.fetch()); self.c = v >= 0; self.set_nz(v)
+        elif op == 0xCD:  # CMP abs
+            v = self.a - self.read(self.fetch16()); self.c = v >= 0; self.set_nz(v)
+        elif op == 0xDD:  # CMP abs,X
+            base = self.fetch16(); v = self.a - self.read((base + self.x) & 0xFFFF); self.c = v >= 0; self.set_nz(v)
+        elif op == 0xE0:  # CPX imm
+            v = self.x - self.fetch(); self.c = v >= 0; self.set_nz(v)
+        elif op == 0xC0:  # CPY imm
+            v = self.y - self.fetch(); self.c = v >= 0; self.set_nz(v)
+        elif op == 0x29:  # AND imm
+            self.a &= self.fetch(); self.set_nz(self.a)
+        elif op == 0x25:  # AND zp
+            self.a &= self.read(self.fetch()); self.set_nz(self.a)
+        elif op == 0x09:  # ORA imm
+            self.a |= self.fetch(); self.set_nz(self.a)
+        elif op == 0x05:  # ORA zp
+            self.a |= self.read(self.fetch()); self.set_nz(self.a)
+        elif op == 0x49:  # EOR imm
+            self.a ^= self.fetch(); self.set_nz(self.a)
+        elif op == 0xE6:  # INC zp
+            zp = self.fetch(); v = (self.read(zp) + 1) & 0xFF; self.write(zp, v); self.set_nz(v)
+        elif op == 0xC6:  # DEC zp
+            zp = self.fetch(); v = (self.read(zp) - 1) & 0xFF; self.write(zp, v); self.set_nz(v)
+        elif op == 0x18: self.c = False  # CLC
+        elif op == 0x38: self.c = True   # SEC
+        elif op == 0xD8: self.d = False  # CLD
+        elif op == 0xF8: self.d = True   # SED
+        elif op == 0x78: self.i = True   # SEI
+        elif op == 0x58: self.i = False  # CLI
+        elif op == 0xE8: self.x = (self.x + 1) & 0xFF; self.set_nz(self.x)  # INX
+        elif op == 0xC8: self.y = (self.y + 1) & 0xFF; self.set_nz(self.y)  # INY
+        elif op == 0xCA: self.x = (self.x - 1) & 0xFF; self.set_nz(self.x)  # DEX
+        elif op == 0x88: self.y = (self.y - 1) & 0xFF; self.set_nz(self.y)  # DEY
+        elif op == 0xAA: self.x = self.a; self.set_nz(self.x)  # TAX
+        elif op == 0xA8: self.y = self.a; self.set_nz(self.y)  # TAY
+        elif op == 0x8A: self.a = self.x; self.set_nz(self.a)  # TXA
+        elif op == 0x98: self.a = self.y; self.set_nz(self.a)  # TYA
+        elif op == 0x48: self.push(self.a)  # PHA
+        elif op == 0x68: self.a = self.pull(); self.set_nz(self.a)  # PLA
+        elif op == 0x4A:  # LSR
+            self.c = self.a & 1; self.a >>= 1; self.set_nz(self.a)
+        elif op == 0x0A:  # ASL
+            self.c = (self.a & 0x80) != 0; self.a = (self.a << 1) & 0xFF; self.set_nz(self.a)
+        elif op in (0xF0, 0xD0, 0x90, 0xB0):  # relative branches
+            offset = self.fetch()
+            taken = (self.z if op == 0xF0 else not self.z if op == 0xD0 else self.c if op == 0xB0 else not self.c)
+            if taken:
+                self.pc = (self.pc + (offset - 256 if offset >= 128 else offset)) & 0xFFFF
+        elif op == 0x4C:  # JMP abs
+            self.pc = self.fetch16()
+        elif op == 0x20:  # JSR abs
+            target = self.fetch16()
+            ret = (self.pc - 1) & 0xFFFF
+            self.push(ret >> 8); self.push(ret & 0xFF)
+            self.pc = target
+        elif op == 0x60:  # RTS
+            lo = self.pull(); hi = self.pull()
+            self.pc = ((lo | (hi << 8)) + 1) & 0xFFFF
+        elif op == 0x40:  # RTI
+            st = self.pull()
+            self.c = bool(st & 0x01)
+            self.z = bool(st & 0x02)
+            self.i = bool(st & 0x04)
+            self.d = bool(st & 0x08)
+            lo = self.pull(); hi = self.pull()
+            self.pc = lo | (hi << 8)
+        elif op == 0xEA:  # NOP
+            pass
+        else:
+            raise RuntimeError(f"unimplemented opcode ${op:02X} at ${self.pc - 1:04X}")
+
+
+class UCIModel:
+    """Official UCI state machine + Network Target ($03) command set."""
+
+    def __init__(self, no_local_open: bool = False):
+        self.no_local_open = no_local_open
+        self.state = 0  # 0=Idle, 1=CmdBusy, 2=DataLast, 3=DataMore
+        self.error = 0
+        self.cmd = bytearray()
+        self.data_queue = bytearray()
+        self.status_queue = bytearray()
+        self.handle = 0x20
+        self.socket_open = False
+        self.remote_host = None
+        self.remote_port = None
+        self.incoming = []  # queued UDP datagrams
+        self.commands = []
+        self.sent_datagrams = []
+
+    def status_reg(self):
+        s = self.state << 4
+        if self.error: s |= 0x08
+        if len(self.status_queue): s |= 0x40
+        if len(self.data_queue): s |= 0x80
+        return s
+
+    def control_write(self, val):
+        if val & 0x08:  # CLR_ERR
+            self.error = 0
+        if val & 0x04:  # ABORT
+            self.state = 0
+            self.cmd.clear(); self.data_queue.clear(); self.status_queue.clear()
+        if val & 0x02:  # DATA_ACC
+            if self.state in (2, 3):
+                self.data_queue.clear(); self.status_queue.clear()
+                self.state = 0
+        if val & 0x01:  # PUSH_CMD
+            if self.state != 0:
+                self.error = 1
+                return
+            self._execute(bytes(self.cmd))
+            self.cmd.clear()
+
+    def _reply(self, data=b"", status=b"00,OK"):
+        self.data_queue = bytearray(data)
+        self.status_queue = bytearray(status + b"\x00")
+        self.state = 2  # Data Last
+
+    def _execute(self, cmd):
+        self.commands.append(cmd.hex())
+        if len(cmd) < 2:
+            self._reply(status=b"81,INVALID PARAMS"); return
+        target, command = cmd[0], cmd[1]
+        if target != 0x03:
+            self._reply(status=b"21,UNKNOWN COMMAND"); return
+
+        if command == 0x01:  # IDENTIFY
+            self._reply(b"ULTIMATE-II NETWORK INTERFACE V1.0\x00")
+        elif command == 0x0A and self.no_local_open:
+            self._reply(status=b"21,UNKNOWN COMMAND")
+        elif command == 0x0A:  # OPEN_UDP_LOCAL
+            if len(cmd) < 7:
+                self._reply(status=b"81,INVALID PARAMS"); return
+            rport = cmd[2] | (cmd[3] << 8)
+            lport = cmd[4] | (cmd[5] << 8)
+            host = cmd[6:].rstrip(b"\x00").decode("ascii", "replace")
+            if rport == 0:
+                self._reply(status=b"82,PARAMETER(S) OUT OF RANGE"); return
+            self.socket_open = True
+            self.remote_host = host
+            self.remote_port = rport
+            self._reply(bytes([self.handle, lport & 0xFF, lport >> 8]))
+        elif command == 0x08:  # OPEN_UDP
+            if len(cmd) < 5:
+                self._reply(status=b"81,INVALID PARAMS"); return
+            rport = cmd[2] | (cmd[3] << 8)
+            host = cmd[4:].rstrip(b"\x00").decode("ascii", "replace")
+            self.socket_open = True
+            self.remote_host = host
+            self.remote_port = rport
+            self._reply(bytes([self.handle]))
+        elif command == 0x10:  # READ_SOCKET
+            if len(cmd) != 5 or cmd[2] != self.handle:
+                self._reply(status=b"81,INVALID PARAMS"); return
+            max_len = cmd[3] | (cmd[4] << 8)
+            if not self.socket_open:
+                self._reply(status=b"83,SOCKET NOT OPEN"); return
+            if not self.incoming:
+                # Firmware 3.11 returns length $FFFF and "02,NO DATA" when nothing waits
+                self._reply(b"\xff\xff", status=b"02,NO DATA")
+                return
+            payload = self.incoming.pop(0)
+            data = struct.pack("<H", len(payload)) + payload[:max_len]
+            self._reply(data)
+        elif command == 0x11:  # WRITE_SOCKET
+            if len(cmd) < 3 or cmd[2] != self.handle:
+                self._reply(status=b"81,INVALID PARAMS"); return
+            payload = bytes(cmd[3:])
+            self.sent_datagrams.append(payload)
+            self._reply(struct.pack("<H", len(payload)))
+        else:
+            self._reply(status=b"21,UNKNOWN COMMAND")
+
+
+class IO:
+    def __init__(self, uci, mem, id_byte=0xC9):
+        self.uci = uci
+        self.border = 0
+        self.status_overreads = 0
+        view = memoryview(mem)
+        self.screen = view[0x0400:0x0800]  # live view of screen RAM
+        self.color = view[0xD800:0xDC00]   # live view of color RAM
+        self.sid = view[0xD400:0xD419]     # live view of SID registers
+        self.vic = {}
+        self.read_hooks = {
+            0xDF1C: lambda: self.uci.status_reg(),
+            0xDF1D: lambda: id_byte,
+            0xDF1E: self._uci_data,
+            0xDF1F: self._uci_status,
+        }
+        self.write_hooks = {
+            0xDF1C: self.uci.control_write,
+            0xDF1D: self._uci_cmd,
+            0xD020: lambda v: setattr(self, "border", v),
+            0xD021: lambda v: None,
+            0xDD00: lambda v: self.vic.__setitem__("dd00", v),
+            0xD011: lambda v: self.vic.__setitem__("d011", v),
+            0xD016: lambda v: self.vic.__setitem__("d016", v),
+            0xD018: lambda v: self.vic.__setitem__("d018", v),
+            0xD019: lambda v: None,  # ACK
+            0xD01A: lambda v: self.vic.__setitem__("d01a", v),
+        }
+        for r in range(25):
+            self.write_hooks[0xD400 + r] = lambda v, idx=r: self.sid.__setitem__(idx, v)
+
+    def _uci_cmd(self, v):
+        if self.uci.state == 0:
+            self.uci.cmd.append(v)
+
+    def _uci_data(self):
+        if self.uci.data_queue:
+            v = self.uci.data_queue.pop(0)
+            return v
+        return 0x00
+
+    def _uci_status(self):
+        if not (self.uci.status_reg() & 0x40):
+            self.status_overreads += 1
+        if self.uci.status_queue:
+            return self.uci.status_queue.pop(0)
+        return 0x00
+
+    def screen_text(self, start, length):
+        out = []
+        for c in self.screen[start - 0x0400:start - 0x0400 + length]:
+            if 1 <= c <= 26: out.append(chr(ord("A") + c - 1))
+            elif c == 0: out.append("@")
+            elif 32 <= c < 127: out.append(chr(c))
+            else: out.append(".")
+        return "".join(out)
+
+
+def make_cpu(no_local_open: bool = False, id_byte: int = 0xC9):
+    mem = bytearray(0x10000)
+    with open(PRG_PATH, "rb") as f:
+        data = f.read()
+    assert data[:2] == b"\x01\x08"
+    mem[0x0801:0x0801 + len(data) - 2] = data[2:]
+    
+    # Fake KERNAL IRQ return at $EA81
+    mem[0xEA81:0xEA87] = b"\x68\xA8\x68\xAA\x68\x40"  # PLA, TAY, PLA, TAX, PLA, RTI
+    uci = UCIModel(no_local_open=no_local_open)
+    io = IO(uci, mem, id_byte=id_byte)
+    cpu = CPU(mem, io)
+    return cpu, io, uci
+
+
+def run(cpu, io, uci, max_steps=4000000):
+    for _ in range(max_steps):
+        cpu.step()
+        # Stop once the first READ_SOCKET transaction has completed back to Idle
+        # and its status string has been displayed on row 4
+        if len(uci.commands) > 3 and uci.commands[-1].startswith("0310") and uci.state == 0:
+            for _ in range(500):
+                cpu.step()
+            return
+    raise AssertionError("CPU did not reach main loop (possible hang)")
+
+
+def main():
+    cpu, io, uci = make_cpu()
+    run(cpu, io, uci)
+    print("[uci-test] Commands sent by PRG:", uci.commands)
+    assert uci.commands[0] == "0301", "IDENTIFY missing"
+    assert uci.commands[1] == "030a000000003000", "OPEN_UDP_LOCAL probe missing"
+    assert uci.commands[2] == "030a00190019302e302e302e3000", "OPEN_UDP_LOCAL missing"
+    assert uci.error == 0 and uci.state == 0, "UCI state machine not returned to Idle"
+    assert io.border == 5, f"expected green border after socket open, got {io.border}"
+    assert uci.socket_open and uci.remote_host == "0.0.0.0" and uci.remote_port == 6400
+    assert "LOCAL" in io.screen_text(0x045C, 6), "LOCAL mode label missing"
+    assert "PORT=1900" in io.screen_text(0x0464, 9), "bound local port not displayed"
+    assert io.screen_text(0x04AA, 12).rstrip() == "02,NO DATA", "status string has stale bytes"
+    print("[uci-test] UCI state machine, IDENTIFY, probe and OPEN_UDP_LOCAL: PASSED")
+
+    # Send PING datagram from a sender with source port 6400
+    io.uci.incoming.append(build_packet(1, [chunk_ping(3)]))
+    for _ in range(200000):
+        cpu.step()
+        if io.border == 3:
+            break
+    assert io.border == 3, f"PING did not set border to 3, got {io.border}"
+    assert "01" in io.screen_text(0x0480, 2), "PKT RX counter did not increment"
+    assert "PING" in io.screen_text(0x0491, 4), "LAST CHUNK did not show PING"
+    assert "LOCAL" in io.screen_text(0x045C, 6), "PING clobbered UDP mode label"
+    print("[uci-test] READ_SOCKET + PING chunk + PKT RX counter: PASSED")
+
+    # Send SID + MEM_WRITE + FLIP datagram in one packet
+    regs = build_sid_registers(440.0)
+    payload = b"HELLO FROM UCI UDP"
+    pkt = build_packet(2, [
+        chunk_sid_frame(regs),
+        chunk_mem_write(0x0400 + 40 * 5, payload),
+        chunk_flip(0, 0x14),
+    ])
+    assert len(pkt) <= 250
+    io.uci.incoming.append(pkt)
+    for _ in range(400000):
+        cpu.step()
+        if (bytes(io.sid) == regs
+                and io.screen_text(0x0400 + 40 * 5, len(payload)) == "HELLO FROM UCI UDP"
+                and io.vic.get("dd00") == 3 and io.vic.get("d018") == 0x14):
+            break
+    assert bytes(io.sid) == regs, "SID_FRAME registers not written"
+    assert io.screen_text(0x0400 + 40 * 5, len(payload)) == "HELLO FROM UCI UDP", "MEM_WRITE failed"
+    assert io.vic.get("dd00") == 3 and io.vic.get("d018") == 0x14, f"FLIP failed: {io.vic}"
+    assert uci.error == 0 and uci.state == 0, "UCI state machine left non-Idle"
+    print("[uci-test] SID_FRAME + MEM_WRITE + FLIP chunks: PASSED")
+    print(f"[uci-test] Executed {cpu.cycles} 6502 cycles against spec-faithful UCI model. ALL PASSED!")
+
+    # Older firmware without OPEN_UDP_LOCAL should fall back to OPEN_UDP ($03 $08)
+    cpu, io, uci = make_cpu(no_local_open=True)
+    run(cpu, io, uci)
+    assert uci.commands[2] == "0308001931302e302e302e32333400", f"OPEN_UDP fallback missing: {uci.commands}"
+    assert uci.socket_open and uci.remote_host == "10.0.0.234" and uci.remote_port == 6400
+    # Older firmware hides its ephemeral local port; PRG announces itself via WRITE_SOCKET
+    assert any(c.startswith("0311") and b"C64U-HELLO" in bytes.fromhex(c) for c in uci.commands), \
+        f"C64U-HELLO WRITE_SOCKET missing: {uci.commands}"
+    assert b"C64U-HELLO" in uci.sent_datagrams, "C64U-HELLO datagram not sent"
+    io.uci.incoming.append(build_packet(1, [chunk_ping(3)]))
+    for _ in range(200000):
+        cpu.step()
+        if io.border == 3:
+            break
+    assert io.border == 3, "PING failed on OPEN_UDP fallback path"
+    # HELLO must continue after the first packet so a new host process can learn the port
+    hellos_before = sum(1 for c in uci.commands if c.startswith("0311"))
+    for _ in range(200000):
+        cpu.step()
+        if sum(1 for c in uci.commands if c.startswith("0311")) > hellos_before:
+            break
+    assert sum(1 for c in uci.commands if c.startswith("0311")) > hellos_before, \
+        "C64U-HELLO stopped after first packet"
+    print("[uci-test] Older-firmware OPEN_UDP ($03 $08) fallback + PING + repeated HELLO: PASSED")
+
+    # Firmware 3.15+ reports $49 on $DF1D when a UCI IRQ is active; engine must accept it
+    cpu, io, uci = make_cpu(id_byte=0x49)
+    run(cpu, io, uci)
+    assert io.border == 5 and uci.commands[0] == "0301", "UCI ID $49 (IRQ active) rejected"
+    print("[uci-test] UCI ID $49 (IRQ active) acceptance: PASSED")
+
+    # Status queue must never be read past STAT_AV: 3.16 can surface stale bytes.
+    assert io.status_overreads == 0, f"read $DF1F {io.status_overreads} times with STAT_AV clear"
+    print("[uci-test] STAT_AV-gated status drain (no overreads): PASSED")
+
+
+if __name__ == "__main__":
+    main()

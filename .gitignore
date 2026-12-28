@@ -1,0 +1,20 @@
+# Build outputs
+*.prg
+*.crt
+*.o
+*.bin
+*.map
+*.lbl
+
+# IntelliJ IDEA
+.idea/
+*.iml
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,74 @@
+# Incremental Implementation Plan
+
+This document outlines the step-by-step implementation strategy for the **C64 Ultimate II+ Remote Demo Engine**. Each increment is designed to build complementary components on both the C64 receiver side (`c64/`) and the Host streamer side (`host/`), ensuring small, independently testable milestones.
+
+Host protocol generation is implemented in a portable C library (`host/c/include/c64_streamer.h`, `libc64streamer`), exposing a pure C ABI so it can be loaded via FFI into Python, Scala 3, Rust, C++, or any other modern language.
+
+---
+
+## Increment 1: Protocol Headers, Host C Library Skeleton, UCI Handshake & Ping (Milestone 1)
+- **Host Side (`host/c/` & `host/streamer.py`):**
+  - Implement portable C streamer library (`host/c/include/c64_streamer.h`, `host/c/src/c64_streamer.c`).
+  - Implement C API functions: `c64_packet_init()`, `c64_packet_add_ping()`, `c64_streamer_create()`, `c64_streamer_send()`.
+  - Provide Python wrapper (`host/streamer.py`) loading `libc64streamer` via `ctypes` (with pure Python fallback for environments without GCC).
+  - Add CLI arguments: `--host`, `--port`, `--ping`, `--token`, `--dry-run`, `--test`.
+  - Add automated serialization test harness (`python3 host/streamer.py --test` and C test binary `host/c/tests/test_streamer`).
+- **C64 Side (`c64/`):**
+  - Create memory map header (`c64/include/memory_map.h`).
+  - Create wire protocol header (`c64/include/protocol.h`).
+  - Create VIC-II registers header (`c64/include/vic.h`).
+  - Update UCI interface header (`c64/include/uci.h`).
+  - Implement `uci_init()`, `uci_open_udp(port)`, non-blocking datagram receive loop, and `PING` chunk handler (flashing border color `$D020`).
+- **Verification & Test:**
+  - Host test: Running test suite verifies exact hex sequence output (`c6010001052a` for ping token `0x2A`).
+  - C64 test: Hardware/emulator test verifying border color flashes on packet arrival.
+
+---
+
+## Increment 2: SID Audio Ring Buffer & Real-Time Audio Streaming (Milestone 2)
+- **Host Side (`host/c/` & `host/streamer.py`):**
+  - Add `c64_packet_add_sid_frame(buf, max_len, regs[25])` to C library.
+  - Expose C function to Python ctypes wrapper.
+  - Add procedural SID test tone generator in Python/C (`--stream-audio`).
+- **C64 Side (`c64/`):**
+  - Create SID defines and ring buffer module (`c64/include/sid.h`, `c64/src/sid.c`).
+  - Allocate 256-byte page-aligned FIFO ring buffer at `$C000`.
+  - Implement top-of-frame VBLANK raster IRQ (50 Hz PAL / 60 Hz NTSC) that pops 25 bytes and updates `$D400`–`$D418`.
+- **Verification & Test:**
+  - Host test: `python3 host/streamer.py --dry-run --stream-audio` verifies packet framing.
+  - C64 test: Ring buffer push/pop unit checks; audio playback on real hardware/VICE without audio buffer underflow glitches.
+
+---
+
+## Increment 3: Display Back-Buffering, Memory Writes & Bank Flipping (Milestone 3)
+- **Host Side (`host/c/` & `host/streamer.py`):**
+  - Add `c64_packet_add_mem_write(buf, max_len, addr, len, data)` and `c64_packet_add_flip(...)` to C library.
+  - Expose C functions to Python wrapper.
+  - Add text/screen pattern generator CLI mode (`--stream-text`).
+- **C64 Side (`c64/`):**
+  - Implement `MEM_WRITE` chunk decoder to write incoming payloads to VIC back-buffer RAM (`$4000` or `$8000`).
+  - Implement `FLIP` chunk decoder and VBLANK atomic bank/register switch (`$DD00`, `$D018`, `$D016`, `$D011`) when `FRAME_READY == 1`.
+- **Verification & Test:**
+  - Host test: `python3 host/streamer.py --dry-run --stream-text` verifies `MEM_WRITE` and `FLIP` framing.
+  - C64 test: Glitch-free double-buffered text/graphics rendering during VBLANK.
+
+---
+
+## Increment 4: Raster Split Tables & Copper Bars (Milestone 4)
+- **Host Side (`host/c/` & `host/streamer.py`):**
+  - Add `c64_packet_add_raster_list(buf, max_len, count, entries)` to C library.
+  - Add procedural copper rainbow bar generator CLI mode (`--stream-copper`).
+- **C64 Side (`c64/`):**
+  - Allocate double-buffered raster split tables at `$C100` (back) and `$C200` (front).
+  - Implement mid-screen raster split IRQ dispatcher popping line entries and writing to target VIC-II registers.
+- **Verification & Test:**
+  - Host test: `python3 host/streamer.py --dry-run --stream-copper` checks raster table byte layout.
+  - C64 test: Mid-screen color split rendering without jitter or raster tearing.
+
+---
+
+## Increment 5: Integrated Demo Controller & Polish (Milestone 5)
+- **Host Side (`host/demo_controller.py`):**
+  - Combined effect engine driving visuals, copper split tables, and 25-byte SID music streams in sync.
+- **C64 Side (`c64/`):**
+  - Final cycle budget optimization, error handling, and top-level Makefile build target integration.

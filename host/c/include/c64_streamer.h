@@ -1,0 +1,52 @@
+#ifndef C64_STREAMER_H
+#define C64_STREAMER_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Protocol Constants */
+#define C64_PROTO_MAGIC   0xC6
+#define C64_PROTO_VERSION 0x01
+
+/* Chunk Identifiers */
+#define C64_CHUNK_MEM_WRITE   0x01
+#define C64_CHUNK_SID_FRAME   0x02
+#define C64_CHUNK_RASTER_LIST 0x03
+#define C64_CHUNK_FLIP        0x04
+#define C64_CHUNK_PING        0x05
+
+/* Struct for Raster Split Entry */
+typedef struct {
+    uint8_t line;
+    uint8_t reg_lo;
+    uint8_t val;
+} c64_raster_entry_t;
+
+/* Dynamic Context Handle (Opaque) */
+typedef struct c64_streamer c64_streamer_t;
+
+/* Buffer Builder API (Pure Data / FFI Friendly) */
+int c64_packet_init(uint8_t *buf, size_t max_len, uint8_t seq);
+int c64_packet_add_ping(uint8_t *buf, size_t max_len, uint8_t token);
+int c64_packet_add_sid_frame(uint8_t *buf, size_t max_len, const uint8_t regs[25]);
+int c64_packet_add_mem_write(uint8_t *buf, size_t max_len, uint16_t addr, uint16_t len, const uint8_t *data);
+int c64_packet_add_flip(uint8_t *buf, size_t max_len, uint8_t vic_bank, uint8_t d018, uint8_t d016, uint8_t d011);
+int c64_packet_add_raster_list(uint8_t *buf, size_t max_len, uint8_t count, const c64_raster_entry_t *entries);
+
+/* Transport API */
+c64_streamer_t* c64_streamer_create(const char *host, uint16_t port);
+void c64_streamer_destroy(c64_streamer_t *streamer);
+int c64_streamer_send_packet(c64_streamer_t *streamer, const uint8_t *buf, size_t len);
+/* Firmware < 3.16 fallback: read a queued C64U-HELLO and return its source port in *port.
+   Returns 1 when a HELLO was received, 0 otherwise. */
+int c64_streamer_poll_hello(c64_streamer_t *streamer, uint16_t *port);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* C64_STREAMER_H */
