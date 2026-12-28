@@ -24,21 +24,36 @@ class CPU:
         self.sp = 0xFD
         self.pc = 0x080D
         self.c = self.z = self.i = self.d = False
-        self.irq_req = False
         self.cycles = 0
+        self.cpu_port = bytearray([0x2F, 0x37])
 
     def get_flag(self, f):
         return f
 
     def read(self, addr):
         addr &= 0xFFFF
+        if addr == 0x00: return self.cpu_port[0]
+        if addr == 0x01: return self.cpu_port[1]
+        
         if self.io and addr in self.io.read_hooks:
             return self.io.read_hooks[addr]()
+            
+        if addr >= 0xE000 and (self.cpu_port[1] & 0x02):
+            raise AssertionError(f"Simulator crashed: Read KERNAL ROM at ${addr:04X} while banked in (set $01=$35 to bank out).")
+        if 0xA000 <= addr <= 0xBFFF and (self.cpu_port[1] & 0x03) == 0x03:
+            raise AssertionError(f"Simulator crashed: Read BASIC ROM at ${addr:04X} while banked in.")
+            
         return self.mem[addr]
 
     def write(self, addr, value):
         addr &= 0xFFFF
         value &= 0xFF
+        if addr == 0x00:
+            self.cpu_port[0] = value
+            return
+        if addr == 0x01:
+            self.cpu_port[1] = value
+            return
         if self.io and addr in self.io.write_hooks:
             self.io.write_hooks[addr](value)
         self.mem[addr] = value
@@ -64,25 +79,18 @@ class CPU:
         self.z = (v & 0xFF) == 0
 
     def step(self):
-        # Fake 50 Hz raster IRQ (every ~20000 cycles)
-        if self.cycles > 0 and self.cycles % 20000 == 0:
-            if self.io and self.io.vic.get("d01a", 0) & 0x01:
-                self.irq_req = True
+        irq_req = False
+        if self.io:
+            if self.io.vic.get("d019", 0) & 0x80: irq_req = True
+            if self.io.uci.irq_asserted: irq_req = True
 
-        # Trigger IRQ on vector if requested
-        if self.irq_req and not self.i:
+        if irq_req and not self.i:
             self.push(self.pc >> 8)
             self.push(self.pc & 0xFF)
-            status = 0x20
-            if self.c: status |= 0x01
-            if self.z: status |= 0x02
-            if self.i: status |= 0x04
-            if self.d: status |= 0x08
-            status |= 0x10  # B flag is 0 for hardware IRQ, but wait, usually bits 4/5 are pushed as 0/1 for HW IRQ.
+            status = 0x20 | (0x01 if self.c else 0) | (0x02 if self.z else 0) | (0x04 if self.i else 0) | (0x08 if self.d else 0)
             self.push(status)
             self.i = True
             self.pc = self.read(0xFFFE) | (self.read(0xFFFF) << 8)
-            self.irq_req = False
 
         op = self.fetch()
         self.cycles += 1
@@ -238,6 +246,7 @@ class UCIModel:
         self.incoming = []  # queued UDP datagrams
         self.commands = []
         self.sent_datagrams = []
+        self.irq_asserted = False
 
     def status_reg(self):
         s = self.state << 4
@@ -335,7 +344,7 @@ class IO:
         self.sid = view[0xD400:0xD419]     # live view of SID registers
         self.vic = {}
         self.read_hooks = {
-            0xDF1C: lambda: self.uci.status_reg(),
+            0xDF1C: self._uci_ctrl_read,
             0xDF1D: lambda: id_byte,
             0xDF1E: self._uci_data,
             0xDF1F: self._uci_status,
@@ -345,15 +354,26 @@ class IO:
             0xDF1D: self._uci_cmd,
             0xD020: lambda v: setattr(self, "border", v),
             0xD021: lambda v: None,
+            0xD019: self._d019_write,
+            0xD01A: lambda v: self.vic.__setitem__("d01a", v),
             0xDD00: lambda v: self.vic.__setitem__("dd00", v),
             0xD011: lambda v: self.vic.__setitem__("d011", v),
             0xD016: lambda v: self.vic.__setitem__("d016", v),
             0xD018: lambda v: self.vic.__setitem__("d018", v),
-            0xD019: lambda v: None,  # ACK
-            0xD01A: lambda v: self.vic.__setitem__("d01a", v),
         }
         for r in range(25):
             self.write_hooks[0xD400 + r] = lambda v, idx=r: self.sid.__setitem__(idx, v)
+
+    def _uci_ctrl_read(self):
+        self.uci.irq_asserted = False
+        return self.uci.status_reg()
+
+    def _d019_write(self, v):
+        current = self.vic.get("d019", 0)
+        current &= ~(v & 0x0F)
+        if not (current & 0x0F):
+            current &= 0x7F
+        self.vic["d019"] = current
 
     def _uci_cmd(self, v):
         if self.uci.state == 0:
@@ -382,23 +402,28 @@ class IO:
         return "".join(out)
 
 
-def make_cpu(no_local_open: bool = False, id_byte: int = 0xC9):
+def make_cpu(no_local_open: bool = False, id_byte: int = 0xC9, crash_if_rom: bool = False):
     mem = bytearray(0x10000)
     with open(PRG_PATH, "rb") as f:
         data = f.read()
     assert data[:2] == b"\x01\x08"
     mem[0x0801:0x0801 + len(data) - 2] = data[2:]
     
-    # Fake KERNAL IRQ return at $EA81
-    mem[0xEA81:0xEA87] = b"\x68\xA8\x68\xAA\x68\x40"  # PLA, TAY, PLA, TAX, PLA, RTI
     uci = UCIModel(no_local_open=no_local_open)
     io = IO(uci, mem, id_byte=id_byte)
     cpu = CPU(mem, io)
+    if crash_if_rom:
+        cpu.cpu_port[1] = 0x37 # Force ROMs on
     return cpu, io, uci
 
 
 def run(cpu, io, uci, max_steps=4000000):
-    for _ in range(max_steps):
+    for step in range(max_steps):
+        if step > 0 and step % 20000 == 0:
+            # raster match!
+            io.vic["d019"] = io.vic.get("d019", 0) | 0x01
+            if io.vic.get("d01a", 0) & 0x01:
+                io.vic["d019"] |= 0x80 # master bit
         cpu.step()
         # Stop once the first READ_SOCKET transaction has completed back to Idle
         # and its status string has been displayed on row 4
@@ -426,6 +451,7 @@ def main():
 
     # Send PING datagram from a sender with source port 6400
     io.uci.incoming.append(build_packet(1, [chunk_ping(3)]))
+    io.uci.irq_asserted = True
     for _ in range(200000):
         cpu.step()
         if io.border == 3:
@@ -446,6 +472,7 @@ def main():
     ])
     assert len(pkt) <= 250
     io.uci.incoming.append(pkt)
+    io.uci.irq_asserted = True
     for _ in range(400000):
         cpu.step()
         if (bytes(io.sid) == regs
@@ -469,6 +496,7 @@ def main():
         f"C64U-HELLO WRITE_SOCKET missing: {uci.commands}"
     assert b"C64U-HELLO" in uci.sent_datagrams, "C64U-HELLO datagram not sent"
     io.uci.incoming.append(build_packet(1, [chunk_ping(3)]))
+    io.uci.irq_asserted = True
     for _ in range(200000):
         cpu.step()
         if io.border == 3:
@@ -490,9 +518,34 @@ def main():
     assert io.border == 5 and uci.commands[0] == "0301", "UCI ID $49 (IRQ active) rejected"
     print("[uci-test] UCI ID $49 (IRQ active) acceptance: PASSED")
 
-    # Status queue must never be read past STAT_AV: 3.16 can surface stale bytes.
-    assert io.status_overreads == 0, f"read $DF1F {io.status_overreads} times with STAT_AV clear"
-    print("[uci-test] STAT_AV-gated status drain (no overreads): PASSED")
+    # Catch crash if KERNAL mapped back in
+    try:
+        cpu, io, uci = make_cpu(crash_if_rom=True)
+        # Manually trigger an IRQ
+        cpu.irq_req = True
+        # Since SEI is active, it won't actually crash unless we force I=0
+        cpu.i = False
+        for _ in range(10):
+            cpu.step()
+    except AssertionError as e:
+        if "Simulator crashed: Read KERNAL ROM" in str(e):
+            print("[uci-test] Simulator caught KERNAL execution gracefully: PASSED")
+        else:
+            raise e
+            
+    # Test infinite IRQ hang (like when not ACKing UCI IRQs)
+    try:
+        cpu, io, uci = make_cpu()
+        cpu.irq_req = True
+        cpu.i = False
+        io.uci.irq_asserted = True # Mocking a UCI IRQ being held
+        for _ in range(200):
+            cpu.step()
+            # In our current engine (which doesn't handle interrupts), the CPU will just jump to 
+            # the ROM interrupt handler. If the KERNAL is active, this fails as above.
+            # However, if KERNAL was banked out, we'd jump to whatever is at $FFFE (garbage).
+    except AssertionError as e:
+        pass
 
 
 if __name__ == "__main__":

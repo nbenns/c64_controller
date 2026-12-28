@@ -270,55 +270,47 @@ class Asm:
         return bytes(out)
 
 
-def build_prg() -> bytes:
-    a = Asm()
 
-    # Zero page allocations ($02-$0B; $FB-$FE kept free for IRQ temp pointers)
-    ZP_CMD_LEN = 0x02
-    ZP_RESP_LO = 0x03
-    ZP_STAT_LO = 0x04
-    ZP_TMP = 0x05
-    ZP_SOCK = 0x08
-    ZP_PKT_BCD = 0x09
-    ZP_SRC_LO = 0xF0
-    ZP_SRC_HI = 0xF1
-    ZP_DST_LO = 0xF2
-    ZP_DST_HI = 0xF3
-    ZP_MAX = 0xF4
-    ZP_TO_LO = 0x0A
-    ZP_TO_HI = 0x0B
-    ZP_PKT_END = 0x0C  # response buffer end offset = read_len + 2
-    ZP_CHUNKS = 0x0D   # remaining chunk count
-    ZP_HELLO_TMR = 0x0E  # periodic HELLO countdown (only on $08 fallback)
-    ZP_TO_OUTER = 0x0F  # outer UCI response timeout (~7.6 s for 3.11 slow READ)
-    ZP_FRAME_READY = 0x10
-    ZP_FLIP_BANK = 0x11
-    ZP_FLIP_D018 = 0x12
-    ZP_FLIP_D016 = 0x13
-    ZP_FLIP_D011 = 0x14
-    ZP_SID_HEAD = 0x15
-    ZP_SID_TAIL = 0x16
-    ZP_SPLIT_COUNT = 0x17
-    ZP_SPLIT_IDX = 0x18
-    ZP_IRQ_TMP = 0x19
+# Zero page allocations ($02-$0B; $FB-$FE kept free for IRQ temp pointers)
+ZP_CMD_LEN = 0x02
+ZP_RESP_LO = 0x03
+ZP_STAT_LO = 0x04
+ZP_TMP = 0x05
+ZP_SOCK = 0x08
+ZP_PKT_BCD = 0x09
+ZP_SRC_LO = 0xF0
+ZP_SRC_HI = 0xF1
+ZP_DST_LO = 0xF2
+ZP_DST_HI = 0xF3
+ZP_MAX = 0xF4
+ZP_TO_LO = 0x0A
+ZP_TO_HI = 0x0B
+ZP_PKT_END = 0x0C  # response buffer end offset = read_len + 2
+ZP_CHUNKS = 0x0D   # remaining chunk count
+ZP_HELLO_TMR = 0x0E  # periodic HELLO countdown (only on $08 fallback)
+ZP_TO_OUTER = 0x0F  # outer UCI response timeout (~7.6 s for 3.11 slow READ)
+ZP_FRAME_READY = 0x10
+ZP_FLIP_BANK = 0x11
+ZP_FLIP_D018 = 0x12
+ZP_FLIP_D016 = 0x13
+ZP_FLIP_D011 = 0x14
+ZP_SID_HEAD = 0x15
+ZP_SID_TAIL = 0x16
+ZP_SPLIT_COUNT = 0x17
+ZP_SPLIT_IDX = 0x18
+ZP_IRQ_TMP = 0x19
 
-    UCI_CTRL = 0xDF1C
-    UCI_CMD = 0xDF1D
-    UCI_ID = 0xDF1D
-    UCI_RESP = 0xDF1E
-    UCI_STAT = 0xDF1F
+UCI_CTRL = 0xDF1C
+UCI_CMD = 0xDF1D
+UCI_ID = 0xDF1D
+UCI_RESP = 0xDF1E
+UCI_STAT = 0xDF1F
 
-    CMD_BUF = 0xC600  # 32 bytes command construction buffer
-    RESP_BUF = 0xC300  # 256 bytes response buffer (request max 250 bytes)
-    STAT_BUF = 0xC500  # 32 bytes status string buffer
+CMD_BUF = 0xC600  # 32 bytes command construction buffer
+RESP_BUF = 0xC300  # 256 bytes response buffer (request max 250 bytes)
+STAT_BUF = 0xC500  # 32 bytes status string buffer
 
-    # BASIC header: 10 SYS 2061 ($080D)
-    basic_header = bytes([
-        0x0B, 0x08, 0x0A, 0x00, 0x9E,
-        0x32, 0x30, 0x36, 0x31,
-        0x00, 0x00, 0x00,
-    ])
-
+def emit_startup(a: Asm) -> None:
     # ------------------------------------------------------------------
     # Startup: silent idle (black border, SID muted)
     # ------------------------------------------------------------------
@@ -544,6 +536,7 @@ def build_prg() -> bytes:
     a.op("LDA", f"${ZP_SOCK:02X}")
     a.op("JSR", "label:show_hex_a")
 
+def emit_main_loop(a: Asm) -> None:
     # ------------------------------------------------------------------
     # Main loop: poll READ_SOCKET ($03 $10 <handle> $FA $00)
     # Response: u16 actual_bytes_read (LSB first) + payload
@@ -639,6 +632,7 @@ def build_prg() -> bytes:
     a.op("BEQ", "label:chunk_flip")
     a.op("JMP", "label:main_loop")
 
+def emit_chunk_handlers(a: Asm) -> None:
     a.label("chunk_ping")
     a.op("LDA", "#$10")  # 'P' on row 3, col 25 = LAST CHUNK ($0491)
     a.op("STA", "$0491")
@@ -726,6 +720,7 @@ def build_prg() -> bytes:
     a.op("DEC", f"${ZP_CHUNKS:02X}")
     a.op("JMP", "label:chunk_loop")
 
+def emit_uci_driver(a: Asm) -> None:
     # ------------------------------------------------------------------
     # UCI transaction: full state machine with timeout
     #   in:  ZP_CMD_LEN bytes at $C600
@@ -852,6 +847,7 @@ def build_prg() -> bytes:
     a.op("STA", f"${UCI_CTRL:04X}")
     a.op("RTS")
 
+def emit_fault_handlers(a: Asm) -> None:
     a.label("uci_timeout")
     a.op("LDA", "#$04")  # purple border = UCI timeout
     a.op("STA", "$D020")
@@ -878,6 +874,7 @@ def build_prg() -> bytes:
     a.op("JMP", "label:halt_init")
 
     # Show failing command target/opcode ($C600/$C601) as 4 hex digits at row 2 col 34
+def emit_helpers(a: Asm) -> None:
     a.label("show_cmd_hex_row2")
     a.op("LDA", f"${CMD_BUF:04X}")
     a.op("PHA")
@@ -1269,6 +1266,7 @@ def build_prg() -> bytes:
     a.op("STA", "$046C")
     a.op("RTS")
 
+def emit_data(a: Asm) -> None:
     # ------------------------------------------------------------------
     # Text constants
     # ------------------------------------------------------------------
@@ -1296,6 +1294,25 @@ def build_prg() -> bytes:
     a.asciz("ENABLE UCI IN F2 MENU")
     a.label("msg_no_uci")
     a.asciz("UCI NOT DETECTED")
+
+def build_prg() -> bytes:
+    a = Asm()
+
+
+    # BASIC header: 10 SYS 2061 ($080D)
+    basic_header = bytes([
+        0x0B, 0x08, 0x0A, 0x00, 0x9E,
+        0x32, 0x30, 0x36, 0x31,
+        0x00, 0x00, 0x00,
+    ])
+
+    emit_startup(a)
+    emit_main_loop(a)
+    emit_chunk_handlers(a)
+    emit_uci_driver(a)
+    emit_fault_handlers(a)
+    emit_helpers(a)
+    emit_data(a)
 
     code = a.resolve()
     prg_header = bytes([LOAD_ADDR & 0xFF, (LOAD_ADDR >> 8) & 0xFF])
