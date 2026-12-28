@@ -233,14 +233,18 @@ def main() -> None:
     print(f"[streamer] sending from {sock.getsockname()[0]}:{sock.getsockname()[1]} "
           f"to {target[0]}:{target[1]}", file=sys.stderr)
 
+    hello_seen = False
+
     def learn_hello() -> bool:
-        nonlocal target, port_changed
+        nonlocal target, port_changed, hello_seen
         peer = poll_hello(sock, expected_host)
-        if peer is not None and peer[1] != target[1]:
-            print(f"[streamer] C64U-HELLO from {peer[0]}:{peer[1]}: switching destination "
-                  f"{target[0]}:{target[1]} -> {target[0]}:{peer[1]}", file=sys.stderr)
-            target = (target[0], peer[1])
-            port_changed = True
+        if peer is not None:
+            hello_seen = True
+            if peer[1] != target[1]:
+                print(f"[streamer] C64U-HELLO from {peer[0]}:{peer[1]}: switching destination "
+                      f"{target[0]}:{target[1]} -> {target[0]}:{peer[1]}", file=sys.stderr)
+                target = (target[0], peer[1])
+                port_changed = True
         return peer is not None
 
     def sleep_polling(seconds: float) -> None:
@@ -335,9 +339,8 @@ def main() -> None:
             sleep_polling(0.25)
     if port_changed and not args.dry_run:
         send_ping_burst(5, seq)
-    elif not args.dry_run:
-        print("[streamer] No C64U-HELLO seen; on firmware < 3.16 use --wait-hello "
-              "or update to 3.16+ for fixed local port 6400.", file=sys.stderr)
+    elif not hello_seen and not args.dry_run and args.wait_hello:
+        print("[streamer] No C64U-HELLO seen; if ping failed on firmware < 3.16 check Ultimate II+ settings.", file=sys.stderr)
 
 
 if __name__ == "__main__":
