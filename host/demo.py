@@ -41,7 +41,6 @@ from host.streamer import (
     chunk_raster_list,
     chunk_sid_frame,
     chunk_sprite_list,
-    poll_hello,
     to_c64_screen_codes,
 )
 

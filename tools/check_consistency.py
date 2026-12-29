@@ -20,7 +20,7 @@ sys.path.insert(0, PROJECT_ROOT)
 from tools.test_uci_prg import load_symbols
 
 C_HEADER = os.path.join(PROJECT_ROOT, "host", "c", "include", "c64_streamer.h")
-PY_STREAMER = os.path.join(PROJECT_ROOT, "host", "streamer.py")
+PY_PROTOCOL = os.path.join(PROJECT_ROOT, "host", "protocol.py")
 PROTOCOL_MD = os.path.join(PROJECT_ROOT, "docs", "PROTOCOL.md")
 PRG_PATH = os.path.join(PROJECT_ROOT, "c64", "engine.prg")
 
@@ -61,12 +61,12 @@ def parse_md_chunks(path: str) -> dict[str, int]:
 def check_chunk_ids() -> list[str]:
     errs: list[str] = []
     c_chunks = parse_c_chunks(C_HEADER)
-    py_chunks = parse_py_chunks(PY_STREAMER)
+    py_chunks = parse_py_chunks(PY_PROTOCOL)
     md_chunks = parse_md_chunks(PROTOCOL_MD)
     if not c_chunks:
         return ["No C64_CHUNK_* definitions found in c64_streamer.h"]
     if c_chunks != py_chunks:
-        errs.append(f"Chunk ID mismatch between C header and streamer.py:\n  C : {c_chunks}\n  Py: {py_chunks}")
+        errs.append(f"Chunk ID mismatch between C header and protocol.py:\n  C : {c_chunks}\n  Py: {py_chunks}")
     if c_chunks != md_chunks:
         errs.append(f"Chunk ID mismatch between C header and docs/PROTOCOL.md:\n  C : {c_chunks}\n  MD: {md_chunks}")
     # Also ensure IDs are unique
