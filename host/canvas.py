@@ -436,6 +436,59 @@ def _get_pixel(cv: C64Canvas, x: int, y: int) -> int:
     return (cv.bitmap[(cy * 40 + cx) * 8 + py] >> shift) & 0x03
 
 
+def render_anim_frame(cv: C64Canvas, frame: int) -> None:
+    """Clear and redraw all drawing primitives (points, lines, rects, circles, ellipses) for `frame`."""
+    cv.clear()
+    t = frame * 0.14
+    if cv.mode == "hires":
+        # Outer frame + twinkling star points
+        cv.rect(2, 2, 316, 196, color=1)
+        for s in range(12):
+            sx = int((s * 73 + frame * (5 + (s % 4))) % 308) + 6
+            sy = int((s * 41 + int(20 * math.sin(t + s))) % 184) + 8
+            cv.point(sx, sy, 1)
+        # Rotating starburst lines
+        cx, cy = 160, 100
+        for k in range(6):
+            ang = t * 0.6 + k * (math.pi / 3.0)
+            cv.line(cx, cy, int(cx + 88 * math.cos(ang)), int(cy + 58 * math.sin(ang)), color=1)
+        # Pulsing rectangle
+        rw = int(60 + 24 * math.sin(t * 1.1))
+        rh = int(34 + 14 * math.cos(t * 0.9))
+        cv.rect(cx - rw // 2, cy - rh // 2, rw, rh, color=1)
+        # Bouncing filled circle
+        bx = int(160 + 115 * math.sin(t * 0.85))
+        by = int(100 + 62 * math.cos(t * 1.25))
+        cv.circle(bx, by, 14, color=1, fill=True)
+        # Orbiting ellipse
+        ex = int(160 - 95 * math.cos(t * 0.7))
+        ey = int(100 + 50 * math.sin(t * 0.7))
+        cv.ellipse(ex, ey, 28, 12, color=1, fill=False)
+    else:
+        # Koala 160x200 multicolor animated primitives
+        cv.rect(2, 2, 156, 196, color=14)
+        for s in range(10):
+            sx = int((s * 43 + frame * 3) % 150) + 5
+            sy = int((s * 37 + int(12 * math.sin(t + s))) % 186) + 7
+            cv.point(sx, sy, 1)
+        # Sweeping diagonal lines
+        lx = int(80 + 68 * math.sin(t))
+        cv.line(4, 4, lx, 195, color=13)
+        cv.line(155, 4, 159 - lx, 195, color=10)
+        # Pulsing filled rectangle
+        rw = int(26 + 12 * math.sin(t * 1.2))
+        rh = int(20 + 8 * math.cos(t))
+        cv.rect(80 - rw // 2, 100 - rh // 2, rw, rh, color=2, fill=True)
+        # Bouncing yellow ball
+        bx = int(80 + 54 * math.sin(t * 0.9))
+        by = int(100 + 62 * math.cos(t * 1.3))
+        cv.circle(bx, by, 11, color=7, fill=True)
+        # Orbiting cyan ellipse
+        ex = int(80 - 44 * math.cos(t * 0.75))
+        ey = int(100 + 42 * math.sin(t * 0.75))
+        cv.ellipse(ex, ey, 22, 11, color=3, fill=False)
+
+
 def run_self_tests() -> None:
     from host.decoder import apply_packets_to_ram
 
@@ -490,6 +543,20 @@ def run_self_tests() -> None:
     assert bytes(kram[0x6000 : 0x6000 + 8000]) == bytes(kv.bitmap)
     assert bytes(kram[0x4000 : 0x4000 + 1000]) == bytes(kv.screen)
     assert bytes(kram[0xD800 : 0xD800 + 1000]) == bytes(kv.color_ram)
+
+    # Verify animated redraw delta cycle (frame 0 -> clear -> frame 1 -> delta flush matches bit-for-bit)
+    for anim_mode in ("hires", "koala"):
+        av = C64Canvas(mode=anim_mode, fg=1, bg=6 if anim_mode == "hires" else 0)
+        render_anim_frame(av, 0)
+        p0, seq = av.build_present_packets(bank_idx=0)
+        aram = apply_packets_to_ram(p0)
+        render_anim_frame(av, 1)
+        p1, _ = av.build_delta_packets(start_seq=seq)
+        apply_packets_to_ram(p1, aram)
+        assert bytes(aram[0x6000 : 0x6000 + 8000]) == bytes(av.bitmap), f"anim bitmap mismatch ({anim_mode})"
+        assert bytes(aram[0x4000 : 0x4000 + 1000]) == bytes(av.screen), f"anim screen mismatch ({anim_mode})"
+        if anim_mode == "koala":
+            assert bytes(aram[0xD800 : 0xD800 + 1000]) == bytes(av.color_ram), "anim color RAM mismatch"
     print(f"[canvas-test] Delta size for filled circle: {len(dpkts[0])} B (1 pkt). ALL PASSED!")
 
 

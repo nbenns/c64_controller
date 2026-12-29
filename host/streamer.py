@@ -439,6 +439,9 @@ def main() -> None:
     parser.add_argument("--copper-stripes", choices=["auto", "3", "5", "7"], default="auto",
                         help="Gradient stripes per copper bar (default: auto)")
     parser.add_argument("--stream-sprites", action="store_true", help="Stream standalone multiplexed SPRITE_LIST test")
+    parser.add_argument("--stream-canvas", action="store_true", help="Animate drawing primitives on C64 bitmap canvas")
+    parser.add_argument("--canvas-mode", choices=["hires", "koala"], default="hires",
+                        help="Bitmap mode for --stream-canvas (default: hires 320x200)")
     parser.add_argument("--sprite-count", type=int, default=16,
                         help="Number of sprites for --stream-sprites (1..48, default 16)")
     parser.add_argument("--token", type=int, default=0x05, help="PING token value for border color")
@@ -452,6 +455,35 @@ def main() -> None:
 
     if args.test:
         run_unit_tests()
+        return
+
+    if args.stream_canvas:
+        from host.canvas import C64Canvas, render_anim_frame
+        from host.client import C64Session
+
+        region = "NTSC" if args.ntsc else "PAL"
+        print(f"[streamer] Animating {args.canvas_mode} canvas primitives -> {args.host}:{args.port} ({region})...")
+        with C64Session(args.host, port=args.port, source_port=args.source_port,
+                        ntsc=args.ntsc, dry_run=args.dry_run) as c64:
+            cv = C64Canvas(mode=args.canvas_mode, fg=1, bg=6 if args.canvas_mode == "hires" else 0)
+            render_anim_frame(cv, 0)
+            if args.dry_run:
+                p0, seq = cv.build_present_packets(bank_idx=0)
+                print(f"[dry-run] frame=0 present pkts={len(p0)} bytes={sum(len(p) for p in p0)}")
+                for frame in range(1, 6):
+                    render_anim_frame(cv, frame)
+                    dp, seq = cv.build_delta_packets(start_seq=seq)
+                    print(f"[dry-run] frame={frame} delta pkts={len(dp)} bytes={sum(len(p) for p in dp)}")
+                return
+            cv.present(c64, bank_idx=0)
+            frame_dt = 0.08 if args.canvas_mode == "hires" else 0.12
+            try:
+                for frame in range(1, 150):  # ~12–18 seconds
+                    render_anim_frame(cv, frame)
+                    cv.flush(c64)
+                    time.sleep(frame_dt)
+            except KeyboardInterrupt:
+                print("\n[streamer] Canvas animation stopped.")
         return
 
     client = UdpClient(args.host, args.port, args.source_port)

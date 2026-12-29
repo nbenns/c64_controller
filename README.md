@@ -97,6 +97,8 @@ python3 host/streamer.py --host <C64_IP> --ntsc --stream-audio
 python3 host/streamer.py --host <C64_IP> --stream-text
 python3 host/streamer.py --host <C64_IP> --ntsc --stream-copper --copper-bars 4 --border-only  # 1..8 bars, black bg
 python3 host/streamer.py --host <C64_IP> --ntsc --stream-sprites --sprite-count 24   # 1..48 sprites
+python3 host/streamer.py --host <C64_IP> --ntsc --stream-canvas --canvas-mode hires  # animated primitives
+python3 host/streamer.py --host <C64_IP> --ntsc --stream-canvas --canvas-mode koala  # 16-color animated
 ```
 *(Add `--wait-hello` on firmware < 3.16 when using `--ping`; add `--dry-run` to preview packets without sending.)*
 
