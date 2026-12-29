@@ -10,6 +10,7 @@
 host/c/build/
 media/
 *.reu
+host/rust/target/
 
 # IntelliJ IDEA
 .idea/

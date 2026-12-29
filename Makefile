@@ -1,12 +1,14 @@
 CC ?= gcc
 CFLAGS ?= -O2 -Wall -Wextra -std=c99 -Ihost/c/include
 
-.PHONY: all help host-lib host-test host-dry-run run-vice verify deploy discover c64 clean
+.PHONY: all help host-lib host-test host-dry-run rust rust-test run-vice verify deploy discover c64 clean
 
 help:
 	@echo "Targets:"
 	@echo "  make host-lib     - Build portable C library host/c/libc64streamer.so"
 	@echo "  make host-test    - Run host C and Python serialization unit tests"
+	@echo "  make rust         - Build Rust host binaries in host/rust/ (links libc64streamer.so)"
+	@echo "  make rust-test    - Run Rust unit tests (requires rustc + cargo)"
 	@echo "  make host-dry-run - Run host streamer CLI in dry-run test mode"
 	@echo "  make run-vice     - Assemble c64/engine.prg and launch Flatpak VICE emulator"
 	@echo "  make verify       - Run non-interactive automated verification suite"
@@ -26,16 +28,22 @@ host-test: host-lib
 	mkdir -p host/c/build
 	$(CC) $(CFLAGS) -o host/c/build/test_streamer host/c/tests/test_streamer.c host/c/src/c64_streamer.c
 	./host/c/build/test_streamer
-	python3 host/streamer.py --test
-	python3 host/demo.py --test
-	python3 host/bitmap.py --test
-	python3 host/av_stream.py --test
-	python3 host/movie.py --test
-	python3 -m host.client --test
-	python3 -m host.canvas --test
+	python3 host/python/streamer.py --test
+	python3 host/python/demo.py --test
+	python3 host/python/bitmap.py --test
+	python3 host/python/av_stream.py --test
+	python3 host/python/movie.py --test
+	python3 -m host.python.client --test
+	python3 -m host.python.canvas --test
 
 host-dry-run: host-lib
-	python3 host/streamer.py --dry-run --ping
+	python3 host/python/streamer.py --dry-run --ping
+
+rust: host-lib
+	cargo build --release --manifest-path host/rust/Cargo.toml
+
+rust-test: host-lib
+	cargo test --manifest-path host/rust/Cargo.toml
 
 c64: c64/src/engine.s c64/c64-asm.cfg $(wildcard c64/src/*.inc)
 	ca65 -g -t none -o c64/src/engine.o c64/src/engine.s
@@ -54,4 +62,4 @@ discover:
 	python3 tools/discover_c64.py
 
 clean:
-	rm -rf host/c/libc64streamer.so host/c/build c64/src/engine.o c64/engine.prg c64/engine.dbg c64/engine.map c64/engine.lst
+	rm -rf host/c/libc64streamer.so host/c/build host/rust/target c64/src/engine.o c64/engine.prg c64/engine.dbg c64/engine.map c64/engine.lst

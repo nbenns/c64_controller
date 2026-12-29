@@ -41,25 +41,25 @@ def build_and_test_host_lib() -> bool:
     res = subprocess.run([HOST_C_TEST_BIN])
     if res.returncode != 0:
         return False
-    res = subprocess.run([sys.executable, os.path.join(PROJECT_ROOT, "host", "streamer.py"), "--test"])
+    res = subprocess.run([sys.executable, os.path.join(PROJECT_ROOT, "host", "python", "streamer.py"), "--test"])
     if res.returncode != 0:
         return False
-    res = subprocess.run([sys.executable, os.path.join(PROJECT_ROOT, "host", "demo.py"), "--test"])
+    res = subprocess.run([sys.executable, os.path.join(PROJECT_ROOT, "host", "python", "demo.py"), "--test"])
     if res.returncode != 0:
         return False
-    res = subprocess.run([sys.executable, os.path.join(PROJECT_ROOT, "host", "bitmap.py"), "--test"])
+    res = subprocess.run([sys.executable, os.path.join(PROJECT_ROOT, "host", "python", "bitmap.py"), "--test"])
     if res.returncode != 0:
         return False
-    res = subprocess.run([sys.executable, os.path.join(PROJECT_ROOT, "host", "av_stream.py"), "--test"])
+    res = subprocess.run([sys.executable, os.path.join(PROJECT_ROOT, "host", "python", "av_stream.py"), "--test"])
     if res.returncode != 0:
         return False
-    res = subprocess.run([sys.executable, os.path.join(PROJECT_ROOT, "host", "movie.py"), "--test"])
+    res = subprocess.run([sys.executable, os.path.join(PROJECT_ROOT, "host", "python", "movie.py"), "--test"])
     if res.returncode != 0:
         return False
-    res = subprocess.run([sys.executable, "-m", "host.client", "--test"])
+    res = subprocess.run([sys.executable, "-m", "host.python.client", "--test"])
     if res.returncode != 0:
         return False
-    res = subprocess.run([sys.executable, "-m", "host.canvas", "--test"])
+    res = subprocess.run([sys.executable, "-m", "host.python.canvas", "--test"])
     return res.returncode == 0
 
 
@@ -112,7 +112,7 @@ def verify_vice_execution() -> bool:
 
 def verify_udp_integration() -> bool:
     print("[verify] Running network integration test...")
-    res = subprocess.run([sys.executable, "-m", "host.tests.test_integration"])
+    res = subprocess.run([sys.executable, "-m", "host.python.tests.test_integration"])
     return res.returncode == 0
 
 

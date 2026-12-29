@@ -3,8 +3,8 @@
 import math
 import struct
 
-from host.palette import C64_PALETTE, color_dist2, encode_hires_frame, nearest_c64
-from host.protocol import (
+from host.python.palette import C64_PALETTE, color_dist2, encode_hires_frame, nearest_c64
+from host.python.protocol import (
     MAX_UCI_PACKET_BYTES,
     SID_CLOCK_NTSC,
     SID_CLOCK_PAL,

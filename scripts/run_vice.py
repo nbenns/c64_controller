@@ -42,7 +42,7 @@ def main() -> None:
     if args.stream or args.stream_audio or args.stream_text:
         time.sleep(1.5)  # Allow VICE to finish booting BASIC
         print(f"[runner] Launching host streamer to {args.host}:{args.port}...")
-        streamer_script = os.path.join(project_root, "host", "streamer.py")
+        streamer_script = os.path.join(project_root, "host", "python", "streamer.py")
         cmd_args = [sys.executable, streamer_script, "--host", args.host, "--port", str(args.port)]
         if args.stream_audio:
             cmd_args.append("--stream-audio")

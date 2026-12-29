@@ -23,10 +23,10 @@ import struct
 import sys
 import time
 
-# Allow running both as `python3 host/demo.py` and `python3 -m host.demo`
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Allow running both as `python3 host/demo.py` and `python3 -m host.python.demo`
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from host.streamer import (
+from host.python.streamer import (
     SID_CLOCK_NTSC,
     SID_CLOCK_PAL,
     SPRITE_ORB_PTR,
@@ -43,7 +43,7 @@ from host.streamer import (
     to_c64_screen_codes,
 )
 
-from host.transport import UdpClient
+from host.python.transport import UdpClient
 
 # Double-buffered screens in VIC Bank 0 ($0000-$3FFF), both using ROM charset ($1000-$1FFF):
 #   - Status/idle screen: $0400 ($D018 = $14) — untouched so engine stats reappear on exit

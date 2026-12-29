@@ -49,17 +49,17 @@ import struct
 import subprocess
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from host.palette import C64BitmapFrame, convert_image_to_c64, encode_hires_frame
-from host.streamer import (
+from host.python.palette import C64BitmapFrame, convert_image_to_c64, encode_hires_frame
+from host.python.streamer import (
     SID_CLOCK_NTSC,
     SID_CLOCK_PAL,
     build_packet,
     chunk_reu_play,
     pack_u8_to_digi4,
 )
-from host.transport import UdpClient
+from host.python.transport import UdpClient
 
 MOVIE_MAGIC = b"C64M"
 MOVIE_VERSION = 1

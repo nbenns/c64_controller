@@ -4,7 +4,7 @@
 Hides raw VIC-II register bits, C64 memory map addresses, rolling sequence numbers,
 packet chunking, and exit cleanup behind a simple context-managed API:
 
-    from host.client import C64Session
+    from host.python.client import C64Session
 
     with C64Session("10.0.0.34", ntsc=True) as c64:
         c64.ping(3)
@@ -15,9 +15,9 @@ packet chunking, and exit cleanup behind a simple context-managed API:
 import os
 import time
 
-from host.bitmap import build_bitmap_packets
-from host.palette import C64BitmapFrame, convert_image_to_c64, load_koala
-from host.protocol import (
+from host.python.bitmap import build_bitmap_packets
+from host.python.palette import C64BitmapFrame, convert_image_to_c64, load_koala
+from host.python.protocol import (
     SPRITE_SHAPE_ADDR,
     build_packet,
     chunk_ack_req,
@@ -32,9 +32,9 @@ from host.protocol import (
     chunk_sprite_list,
     pack_u8_to_digi4,
 )
-from host.streamer import build_copper_bars, build_orb_sprite
-from host.transport import UdpClient
-from host.video_codec import COLOR_RAM_ADDR, IDLE_D011, IDLE_D016, IDLE_D018, build_digi_rate_chunk
+from host.python.streamer import build_copper_bars, build_orb_sprite
+from host.python.transport import UdpClient
+from host.python.video_codec import COLOR_RAM_ADDR, IDLE_D011, IDLE_D016, IDLE_D018, build_digi_rate_chunk
 
 
 class C64Session:
@@ -156,7 +156,7 @@ class C64Session:
 
     def canvas(self, mode: str = "hires", fg: int = 1, bg: int = 0):
         """Create a C64Canvas ready to draw points/lines/rects/circles/ellipses and flush()."""
-        from host.canvas import C64Canvas
+        from host.python.canvas import C64Canvas
         return C64Canvas(mode=mode, fg=fg, bg=bg)
 
     def restore_status_screen(self) -> None:
@@ -188,8 +188,8 @@ class C64Session:
 
 
 def run_self_tests() -> None:
-    from host.bitmap import build_palette_demo
-    from host.decoder import decode_packet_chunks
+    from host.python.bitmap import build_palette_demo
+    from host.python.decoder import decode_packet_chunks
 
     print("[client-test] Verifying high-level C64Session API (dry-run)...")
     with C64Session("127.0.0.1", ntsc=True, dry_run=True) as c64:
@@ -218,4 +218,4 @@ if __name__ == "__main__":
     if "--test" in sys.argv:
         run_self_tests()
     else:
-        print("Import C64Session from host.client (or run with --test).")
+        print("Import C64Session from host.python.client (or run with --test).")

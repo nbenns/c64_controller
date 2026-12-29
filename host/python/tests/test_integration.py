@@ -11,8 +11,8 @@ import sys
 import threading
 import time
 
-from host.decoder import decode_packet_chunks
-from host.streamer import (
+from host.python.decoder import decode_packet_chunks
+from host.python.streamer import (
     build_packet,
     build_sid_registers,
     chunk_digi_pcm,

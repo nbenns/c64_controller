@@ -13,4 +13,4 @@ requires-python = ">=3.10"
 images = ["pillow>=10"]
 
 [tool.setuptools.packages.find]
-include = ["host*"]
+include = ["host.python*"]

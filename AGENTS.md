@@ -4,7 +4,10 @@ You are assisting in building a **raster-synchronized remote demo engine** for t
 
 ## Project Goal
 - **C64 side (`c64/`):** A lightweight, cycle-accurate receiver/display engine written in 6502 assembly and/or C (`llvm-mos` / `cc65`). It opens a **UDP socket** via the Ultimate II+ Command Interface (UCI) and renders double-buffered graphics, raster splits/copper bars, multiplexed sprites, and lock-step 50/60 Hz SID audio frames.
-- **Host side (`host/`):** A portable C library (`libc64streamer`) exposing a pure C ABI (`host/c/`) that builds wire protocol datagrams and streams over Ethernet UDP. Higher-level demo controllers in Python, Scala 3, Rust, or C++ load `libc64streamer` via FFI/bindings to generate visuals, raster split tables, sprite lists, and 25-byte SID register frames.
+- **Host side (`host/`):**
+  - `host/c/`: Portable zero-heap C99 ABI library (`libc64streamer.so`) exposing packet writers, RLE/digi codecs, and UDP transport.
+  - `host/python/`: Python controllers and SDK (`C64Session`) loading `libc64streamer.so` via `ctypes`.
+  - `host/rust/`: Zero-dependency Rust crate linking directly to `libc64streamer.so` with matching host binaries (`c64-streamer`, `c64-demo`, `c64-bitmap`, `c64-canvas`, `c64-av`, `c64-movie`).
 
 ## Core Architecture Rules (MUST FOLLOW)
 1. **Never poll UCI inside a raster IRQ.** All Ultimate II+ Command Interface (`$DF1C`–`$DF1F`) reads/writes MUST happen in the **main loop** during spare CPU cycles outside the critical raster display window.
@@ -48,11 +51,11 @@ See `docs/UCI_HARDWARE.md` for the full authoritative spec.
 
 Whenever implementing or modifying features in this repository, AI agents MUST maintain and execute the following 3 layers of testing:
 
-### 1. Host Binary Serialization Unit Tests (`python3 host/streamer.py --test` & `host/c/tests/test_streamer.c`)
+### 1. Host Binary Serialization Unit Tests (`python3 host/python/streamer.py --test` & `host/c/tests/test_streamer.c`)
 - **Purpose:** Verifies that host-side packet and chunk encoders (`build_packet`, `chunk_ping`, `chunk_sid_frame`, `chunk_mem_write`, `chunk_flip`, `chunk_raster_list`) produce byte-exact binary layouts matching `docs/PROTOCOL.md`.
-- **Rule:** Every new chunk type or protocol change MUST include an assertion in `run_unit_tests()` in `host/streamer.py` and `host/c/tests/test_streamer.c`.
+- **Rule:** Every new chunk type or protocol change MUST include an assertion in `run_unit_tests()` in `host/python/streamer.py` and `host/c/tests/test_streamer.c`.
 
-### 2. Simulated Network Integration Tests (`python3 -m host.tests.test_integration`)
+### 2. Simulated Network Integration Tests (`python3 -m host.python.tests.test_integration`)
 - **Purpose:** Runs a local UDP socket loopback server (`127.0.0.1:6400`) that emulates the C64's `main.c`, `uci.c`, and hardware register state machine (`$D020` border, `$D400` SID registers, back-buffer RAM, raster split tables).
 - **Rule:** Agents MUST run this test to verify end-to-end socket parsing and state transitions without physical C64 hardware.
 

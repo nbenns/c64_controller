@@ -12,7 +12,7 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from host.streamer import (
+from host.python.streamer import (
     SPR_FLAG_DBL_X,
     SPR_FLAG_DBL_Y,
     SPR_FLAG_MC,
@@ -1091,8 +1091,8 @@ def main():
     print("[uci-test] ACK_REQ (0x0C) flow-control reply [0xA6, token]: PASSED")
 
     # Verify REU_PLAY (0x0D) with a 2-frame 'C64M' Koala movie + audio in simulated REU
-    from host.movie import build_movie_header, pack_movie_frame
-    from host.bitmap import C64BitmapFrame
+    from host.python.movie import build_movie_header, pack_movie_frame
+    from host.python.bitmap import C64BitmapFrame
     f0 = C64BitmapFrame("koala", bytes([0xAA] * 8000), bytes([0x12] * 1000), bytes([0x03] * 1000), bg_color=6)
     f1 = C64BitmapFrame("koala", bytes([0x55] * 8000), bytes([0x45] * 1000), bytes([0x07] * 1000), bg_color=2)
     io.reu_ram = bytearray(

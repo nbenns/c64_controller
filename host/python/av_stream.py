@@ -13,17 +13,17 @@ import sys
 import threading
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from host.decoder import apply_chunk_to_ram, apply_packets_to_ram
-from host.palette import encode_hires_frame
-from host.protocol import (
+from host.python.decoder import apply_chunk_to_ram, apply_packets_to_ram
+from host.python.palette import encode_hires_frame
+from host.python.protocol import (
     DIGI_RATE_NTSC, DIGI_RATE_PAL, MAX_UCI_PACKET_BYTES, SID_CLOCK_NTSC,
     SID_CLOCK_PAL, build_packet, chunk_ack_req, chunk_digi_pcm, chunk_mem_auto,
     pack_u8_to_digi4,
 )
-from host.transport import UdpClient
-from host.video_codec import (
+from host.python.transport import UdpClient
+from host.python.video_codec import (
     COLOR_RAM_ADDR, HIRES_BMP_ADDR, QUARTER_SCR_ADDR, build_cleanup_packet,
     build_delta_chunks, build_delta_packets, build_digi_rate_chunk,
     build_hires_cell_chunks, build_quarter_charset, build_shade_charset,

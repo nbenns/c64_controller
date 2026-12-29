@@ -10,9 +10,9 @@ import struct
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from host.protocol import (  # noqa: F401
+from host.python.protocol import (  # noqa: F401
     ACK_MAGIC, CHUNK_ACK_REQ, CHUNK_DIGI_PCM, CHUNK_FLIP, CHUNK_MEM_NIBBLE,
     CHUNK_MEM_RLE, CHUNK_MEM_SPARSE, CHUNK_MEM_WRITE, CHUNK_MEM_XOR_RLE,
     CHUNK_PING, CHUNK_RASTER_LIST, CHUNK_REU_PLAY, CHUNK_SID_FRAME,
@@ -26,7 +26,7 @@ from host.protocol import (  # noqa: F401
     chunk_reu_play, chunk_sid_frame, chunk_sprite_list, pack_u8_to_digi4,
     rle_decode, rle_encode,
 )
-from host.transport import UdpClient
+from host.python.transport import UdpClient
 
 COPPER_BAR_PALETTES = [
     (6, 14, 3, 1, 3, 14, 6),     # blue -> cyan -> white
@@ -458,8 +458,8 @@ def main() -> None:
         return
 
     if args.stream_canvas:
-        from host.canvas import C64Canvas, render_anim_frame
-        from host.client import C64Session
+        from host.python.canvas import C64Canvas, render_anim_frame
+        from host.python.client import C64Session
 
         region = "NTSC" if args.ntsc else "PAL"
         print(f"[streamer] Animating {args.canvas_mode} canvas primitives -> {args.host}:{args.port} ({region})...")

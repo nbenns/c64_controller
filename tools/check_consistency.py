@@ -20,7 +20,7 @@ sys.path.insert(0, PROJECT_ROOT)
 from tools.test_uci_prg import load_symbols
 
 C_HEADER = os.path.join(PROJECT_ROOT, "host", "c", "include", "c64_streamer.h")
-PY_PROTOCOL = os.path.join(PROJECT_ROOT, "host", "protocol.py")
+PY_PROTOCOL = os.path.join(PROJECT_ROOT, "host", "python", "protocol.py")
 PROTOCOL_MD = os.path.join(PROJECT_ROOT, "docs", "PROTOCOL.md")
 MEMORY_MAP_MD = os.path.join(PROJECT_ROOT, "docs", "MEMORY_MAP.md")
 PRG_PATH = os.path.join(PROJECT_ROOT, "c64", "engine.prg")
@@ -65,7 +65,7 @@ def check_docs_and_host_addresses(sym: dict[str, int]) -> list[str]:
             )
 
     # Verify host Python video/demo/sprite constants match the documented memory layout
-    from host import bitmap, demo, protocol, video_codec
+    from host.python import bitmap, demo, protocol, video_codec
 
     host_checks = [
         ("bitmap.BITMAP_BANKS[0]", bitmap.BITMAP_BANKS[0], (1, 0x4000, 0x6000)),

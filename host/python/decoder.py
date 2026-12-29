@@ -2,7 +2,7 @@
 
 import struct
 
-from host.streamer import (
+from host.python.streamer import (
     CHUNK_ACK_REQ,
     CHUNK_DIGI_PCM,
     CHUNK_FLIP,

@@ -17,16 +17,16 @@ import os
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from host.decoder import apply_packets_to_ram
-from host.palette import (
+from host.python.decoder import apply_packets_to_ram
+from host.python.palette import (
     C64BitmapFrame,
     C64_PALETTE,
     convert_image_to_c64,
     load_koala,
 )
-from host.streamer import (
+from host.python.streamer import (
     MAX_UCI_PACKET_BYTES,
     build_packet,
     chunk_flip,
@@ -37,7 +37,7 @@ from host.streamer import (
     chunk_sprite_list,
     rle_encode,
 )
-from host.transport import UdpClient
+from host.python.transport import UdpClient
 
 # VIC-II double-buffered bitmap layout (matches docs/MEMORY_MAP.md)
 #   Bank 1 ($4000-$7FFF): screen $4000, bitmap $6000-$7F3F

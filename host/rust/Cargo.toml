@@ -1,0 +1,32 @@
+[package]
+name = "c64-host"
+version = "0.1.0"
+edition = "2021"
+description = "Rust host programs and safe FFI bindings for libc64streamer.so"
+
+# Zero external crate dependencies: builds completely offline in < 1 second.
+# Uses std::net, std::process (ffmpeg), and links directly to ../c/libc64streamer.so.
+
+[[bin]]
+name = "c64-streamer"
+path = "src/bin/c64-streamer.rs"
+
+[[bin]]
+name = "c64-demo"
+path = "src/bin/c64-demo.rs"
+
+[[bin]]
+name = "c64-bitmap"
+path = "src/bin/c64-bitmap.rs"
+
+[[bin]]
+name = "c64-canvas"
+path = "src/bin/c64-canvas.rs"
+
+[[bin]]
+name = "c64-av"
+path = "src/bin/c64-av.rs"
+
+[[bin]]
+name = "c64-movie"
+path = "src/bin/c64-movie.rs"

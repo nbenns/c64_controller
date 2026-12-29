@@ -116,7 +116,7 @@ def _configure_c64_lib(lib: ctypes.CDLL) -> None:
     lib.c64_writer_add_reu_play.restype = ctypes.c_int
 
 
-LIB_PATH = os.path.join(os.path.dirname(__file__), "c", "libc64streamer.so")
+LIB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "c", "libc64streamer.so")
 
 
 def _load_c64_lib() -> ctypes.CDLL:

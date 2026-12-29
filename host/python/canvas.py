@@ -9,8 +9,8 @@ Tracks dirty bytes and flushes minimal MEM_SPARSE / MEM_RLE / MEM_WRITE deltas d
 to the C64 over UDP using C64Session (no C64 binary changes required!).
 
 Example:
-    from host.canvas import C64Canvas
-    from host.client import C64Session
+    from host.python.canvas import C64Canvas
+    from host.python.client import C64Session
 
     with C64Session("10.0.0.34", ntsc=True) as c64:
         cv = C64Canvas(mode="hires", fg=1, bg=6)
@@ -31,9 +31,9 @@ import argparse
 import math
 import time
 
-from host.bitmap import BITMAP_BANKS, BITMAP_D011, BITMAP_D018, BG0_REG_ADDR, COLOR_RAM_ADDR, HIRES_D016, KOALA_D016, build_bitmap_packets
-from host.palette import C64BitmapFrame
-from host.protocol import (
+from host.python.bitmap import BITMAP_BANKS, BITMAP_D011, BITMAP_D018, BG0_REG_ADDR, COLOR_RAM_ADDR, HIRES_D016, KOALA_D016, build_bitmap_packets
+from host.python.palette import C64BitmapFrame
+from host.python.protocol import (
     MAX_UCI_PACKET_BYTES,
     build_packet,
     chunk_flip,
@@ -495,7 +495,7 @@ def render_anim_frame(cv: C64Canvas, frame: int) -> None:
 
 
 def run_self_tests() -> None:
-    from host.decoder import apply_packets_to_ram
+    from host.python.decoder import apply_packets_to_ram
 
     print("[canvas-test] Verifying hires & koala drawing primitives + delta flush...")
     cv = C64Canvas(mode="hires", fg=1, bg=6)
@@ -566,7 +566,7 @@ def run_self_tests() -> None:
 
 
 def run_demo(host: str, port: int, ntsc: bool, mode: str, duration: float) -> None:
-    from host.client import C64Session
+    from host.python.client import C64Session
 
     with C64Session(host, port=port, ntsc=ntsc) as c64:
         if mode == "hires":
