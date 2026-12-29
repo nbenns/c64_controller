@@ -16,8 +16,8 @@ A raster-synchronized remote demo engine where a modern host (PC / Raspberry Pi)
 
 ## Prerequisites
 - **Hardware:** C64 + Ultimate II+ with Ethernet connected and **Command Interface** enabled (`F2 -> C64 and Cartridge Settings -> Command Interface`).
-- **C64 Toolchain:** Zero external dependencies needed to build `c64/engine.prg` (`tools/assemble_prg.py` two-pass 6502 assembler in Python 3). Optional: VICE (`x64sc`) for autostart smoke testing; `llvm-mos` / `cc65` for the C skeleton in `c64/src/`.
-- **Host Toolchain:** Python 3.10+ for `host/streamer.py` and `host/demo.py` (plus optional standard C compiler GCC/Clang/MSVC to build `libc64streamer`).
+- **C64 Toolchain:** `cc65` suite (`ca65` + `ld65`; Fedora: `sudo dnf install cc65`) to assemble `c64/src/engine.s` into `c64/engine.prg`. Optional: VICE (`x64sc`) for autostart smoke testing.
+- **Host Toolchain:** `gcc` (Fedora: `sudo dnf install gcc`), `make`, and Python 3.10+ (`host/streamer.py` and `host/demo.py` build packets via the required `host/c/libc64streamer.so` C ABI library).
 
 ## Hardware Testing (Ultimate II+)
 

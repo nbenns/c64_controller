@@ -2,18 +2,67 @@
 """Automated verification runner for C64 Remote Demo Engine using Flatpak VICE."""
 
 import os
+import shutil
 import subprocess
 import sys
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 PRG_PATH = os.path.join(PROJECT_ROOT, "c64", "engine.prg")
+ASM_SRC = os.path.join(PROJECT_ROOT, "c64", "src", "engine.s")
+ASM_OBJ = os.path.join(PROJECT_ROOT, "c64", "src", "engine.o")
+ASM_CFG = os.path.join(PROJECT_ROOT, "c64", "c64-asm.cfg")
+
+
+HOST_C_SRC = os.path.join(PROJECT_ROOT, "host", "c", "src", "c64_streamer.c")
+HOST_C_INC = os.path.join(PROJECT_ROOT, "host", "c", "include")
+HOST_C_LIB = os.path.join(PROJECT_ROOT, "host", "c", "libc64streamer.so")
+HOST_C_TEST_SRC = os.path.join(PROJECT_ROOT, "host", "c", "tests", "test_streamer.c")
+HOST_C_BUILD_DIR = os.path.join(PROJECT_ROOT, "host", "c", "build")
+HOST_C_TEST_BIN = os.path.join(HOST_C_BUILD_DIR, "test_streamer")
+
+
+def build_and_test_host_lib() -> bool:
+    print("[verify] Building and testing host/c/libc64streamer.so...")
+    cc = shutil.which("gcc") or shutil.which("cc")
+    if not cc:
+        print("[verify] ERROR: gcc not found in PATH. Install gcc (Fedora: sudo dnf install gcc).",
+              file=sys.stderr)
+        return False
+    cflags = ["-O2", "-Wall", "-Wextra", "-std=c99", f"-I{HOST_C_INC}"]
+    res = subprocess.run([cc, *cflags, "-fPIC", "-shared", "-o", HOST_C_LIB, HOST_C_SRC])
+    if res.returncode != 0:
+        return False
+    os.makedirs(HOST_C_BUILD_DIR, exist_ok=True)
+    res = subprocess.run([cc, *cflags, "-o", HOST_C_TEST_BIN, HOST_C_TEST_SRC, HOST_C_SRC])
+    if res.returncode != 0:
+        return False
+    res = subprocess.run([HOST_C_TEST_BIN])
+    if res.returncode != 0:
+        return False
+    res = subprocess.run([sys.executable, os.path.join(PROJECT_ROOT, "host", "streamer.py"), "--test"])
+    if res.returncode != 0:
+        return False
+    res = subprocess.run([sys.executable, os.path.join(PROJECT_ROOT, "host", "demo.py"), "--test"])
+    return res.returncode == 0
 
 
 def assemble_c64_prg() -> bool:
-    print("[verify] Assembling c64/engine.prg...")
-    assemble_script = os.path.join(PROJECT_ROOT, "tools", "assemble_prg.py")
-    res = subprocess.run([sys.executable, assemble_script])
-    return res.returncode == 0
+    print("[verify] Assembling c64/engine.prg with ca65 + ld65...")
+    ca65 = shutil.which("ca65")
+    ld65 = shutil.which("ld65")
+    if not ca65 or not ld65:
+        print("[verify] ERROR: ca65/ld65 not found in PATH. Install cc65 (Fedora: sudo dnf install cc65).",
+              file=sys.stderr)
+        return False
+    res = subprocess.run([ca65, "-t", "none", "-o", ASM_OBJ, ASM_SRC])
+    if res.returncode != 0:
+        return False
+    res = subprocess.run([ld65, "-C", ASM_CFG, "-o", PRG_PATH, ASM_OBJ])
+    if res.returncode != 0:
+        return False
+    size = os.path.getsize(PRG_PATH)
+    print(f"[verify] Built {PRG_PATH} ({size} bytes)")
+    return True
 
 
 def verify_vice_execution() -> bool:
@@ -55,6 +104,11 @@ def main() -> None:
     print("==================================================")
     print("      C64 REMOTE DEMO ENGINE VERIFICATION        ")
     print("==================================================")
+
+    step0 = build_and_test_host_lib()
+    if not step0:
+        print("[FAIL] Host C library build/test step failed.")
+        sys.exit(1)
 
     step1 = assemble_c64_prg()
     if not step1:

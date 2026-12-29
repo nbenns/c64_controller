@@ -5,6 +5,8 @@
 *.bin
 *.map
 *.lbl
+*.so
+host/c/build/
 
 # IntelliJ IDEA
 .idea/

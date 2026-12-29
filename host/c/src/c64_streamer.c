@@ -24,6 +24,48 @@ struct c64_streamer {
     struct sockaddr_in target_addr;
 };
 
+static int packet_end_offset(const uint8_t *buf, size_t max_len, size_t *out_offset) {
+    uint8_t chunk_count;
+    size_t offset = 4;
+    uint8_t i;
+
+    if (!buf || max_len < 4) return -1;
+    chunk_count = buf[3];
+
+    for (i = 0; i < chunk_count; i++) {
+        uint8_t cid;
+        if (offset >= max_len) return -1;
+        cid = buf[offset];
+        if (cid == C64_CHUNK_MEM_WRITE) {
+            uint16_t data_len;
+            if (offset + 5 > max_len) return -1;
+            data_len = (uint16_t)(buf[offset + 3] | ((uint16_t)buf[offset + 4] << 8));
+            if (offset + 5 + data_len > max_len) return -1;
+            offset += 5 + data_len;
+        } else if (cid == C64_CHUNK_SID_FRAME) {
+            if (offset + 26 > max_len) return -1;
+            offset += 26;
+        } else if (cid == C64_CHUNK_RASTER_LIST) {
+            uint8_t count;
+            if (offset + 2 > max_len) return -1;
+            count = buf[offset + 1];
+            if (offset + 2 + (size_t)count * 3 > max_len) return -1;
+            offset += 2 + ((size_t)count * 3);
+        } else if (cid == C64_CHUNK_FLIP) {
+            if (offset + 5 > max_len) return -1;
+            offset += 5;
+        } else if (cid == C64_CHUNK_PING) {
+            if (offset + 2 > max_len) return -1;
+            offset += 2;
+        } else {
+            return -1; /* Unknown chunk */
+        }
+    }
+
+    *out_offset = offset;
+    return 0;
+}
+
 int c64_packet_init(uint8_t *buf, size_t max_len, uint8_t seq) {
     if (!buf || max_len < 4) {
         return -1;
@@ -36,127 +78,33 @@ int c64_packet_init(uint8_t *buf, size_t max_len, uint8_t seq) {
 }
 
 int c64_packet_add_ping(uint8_t *buf, size_t max_len, uint8_t token) {
-    size_t current_len;
-    uint8_t chunk_count;
-
-    if (!buf || max_len < 4) return -1;
-
-    chunk_count = buf[3];
-    /* Calculate current packet size */
-    /* Header (4) + scan existing chunks, or track length if passed */
-    /* For direct appending, we read header length + existing chunk data size */
-    /* Simple approach: read chunk count and append at end of buffer */
-    current_len = 4;
-    /* Basic length calculation: if buffer contains header */
-    if (max_len < current_len + 2) {
-        return -1;
-    }
-
-    /* Seek end of current datagram payload */
-    /* Note: caller maintains or passes populated buffer */
-    /* Find offset from chunk count parsing */
-    size_t offset = 4;
-    for (uint8_t i = 0; i < chunk_count; i++) {
-        if (offset >= max_len) return -1;
-        uint8_t cid = buf[offset];
-        if (cid == C64_CHUNK_MEM_WRITE) {
-            if (offset + 5 > max_len) return -1;
-            uint16_t data_len = buf[offset + 3] | (buf[offset + 4] << 8);
-            offset += 5 + data_len;
-        } else if (cid == C64_CHUNK_SID_FRAME) {
-            offset += 1 + 25;
-        } else if (cid == C64_CHUNK_RASTER_LIST) {
-            if (offset + 2 > max_len) return -1;
-            uint8_t count = buf[offset + 1];
-            offset += 2 + (count * 3);
-        } else if (cid == C64_CHUNK_FLIP) {
-            offset += 1 + 4;
-        } else if (cid == C64_CHUNK_PING) {
-            offset += 1 + 1;
-        } else {
-            return -1; /* Unknown chunk */
-        }
-    }
-
-    if (offset + 2 > max_len) {
-        return -1;
-    }
+    size_t offset;
+    if (packet_end_offset(buf, max_len, &offset) != 0) return -1;
+    if (offset + 2 > max_len) return -1;
 
     buf[offset] = C64_CHUNK_PING;
     buf[offset + 1] = token;
-    buf[3] = chunk_count + 1;
-
+    buf[3] = (uint8_t)(buf[3] + 1);
     return (int)(offset + 2);
 }
 
 int c64_packet_add_sid_frame(uint8_t *buf, size_t max_len, const uint8_t regs[25]) {
-    if (!buf || !regs || max_len < 4) return -1;
-
-    uint8_t chunk_count = buf[3];
-    size_t offset = 4;
-    for (uint8_t i = 0; i < chunk_count; i++) {
-        if (offset >= max_len) return -1;
-        uint8_t cid = buf[offset];
-        if (cid == C64_CHUNK_MEM_WRITE) {
-            if (offset + 5 > max_len) return -1;
-            uint16_t data_len = buf[offset + 3] | (buf[offset + 4] << 8);
-            offset += 5 + data_len;
-        } else if (cid == C64_CHUNK_SID_FRAME) {
-            offset += 1 + 25;
-        } else if (cid == C64_CHUNK_RASTER_LIST) {
-            if (offset + 2 > max_len) return -1;
-            uint8_t count = buf[offset + 1];
-            offset += 2 + (count * 3);
-        } else if (cid == C64_CHUNK_FLIP) {
-            offset += 1 + 4;
-        } else if (cid == C64_CHUNK_PING) {
-            offset += 1 + 1;
-        } else {
-            return -1;
-        }
-    }
-
-    if (offset + 1 + 25 > max_len) {
-        return -1;
-    }
+    size_t offset;
+    if (!regs) return -1;
+    if (packet_end_offset(buf, max_len, &offset) != 0) return -1;
+    if (offset + 26 > max_len) return -1;
 
     buf[offset] = C64_CHUNK_SID_FRAME;
     memcpy(&buf[offset + 1], regs, 25);
-    buf[3] = chunk_count + 1;
-
-    return (int)(offset + 1 + 25);
+    buf[3] = (uint8_t)(buf[3] + 1);
+    return (int)(offset + 26);
 }
 
 int c64_packet_add_mem_write(uint8_t *buf, size_t max_len, uint16_t addr, uint16_t len, const uint8_t *data) {
-    if (!buf || (!data && len > 0) || max_len < 4) return -1;
-
-    uint8_t chunk_count = buf[3];
-    size_t offset = 4;
-    for (uint8_t i = 0; i < chunk_count; i++) {
-        if (offset >= max_len) return -1;
-        uint8_t cid = buf[offset];
-        if (cid == C64_CHUNK_MEM_WRITE) {
-            if (offset + 5 > max_len) return -1;
-            uint16_t data_len = buf[offset + 3] | (buf[offset + 4] << 8);
-            offset += 5 + data_len;
-        } else if (cid == C64_CHUNK_SID_FRAME) {
-            offset += 1 + 25;
-        } else if (cid == C64_CHUNK_RASTER_LIST) {
-            if (offset + 2 > max_len) return -1;
-            uint8_t count = buf[offset + 1];
-            offset += 2 + (count * 3);
-        } else if (cid == C64_CHUNK_FLIP) {
-            offset += 1 + 4;
-        } else if (cid == C64_CHUNK_PING) {
-            offset += 1 + 1;
-        } else {
-            return -1;
-        }
-    }
-
-    if (offset + 5 + len > max_len) {
-        return -1;
-    }
+    size_t offset;
+    if (!data && len > 0) return -1;
+    if (packet_end_offset(buf, max_len, &offset) != 0) return -1;
+    if (offset + 5 + len > max_len) return -1;
 
     buf[offset] = C64_CHUNK_MEM_WRITE;
     buf[offset + 1] = (uint8_t)(addr & 0xFF);
@@ -166,93 +114,42 @@ int c64_packet_add_mem_write(uint8_t *buf, size_t max_len, uint16_t addr, uint16
     if (len > 0) {
         memcpy(&buf[offset + 5], data, len);
     }
-    buf[3] = chunk_count + 1;
-
+    buf[3] = (uint8_t)(buf[3] + 1);
     return (int)(offset + 5 + len);
 }
 
 int c64_packet_add_flip(uint8_t *buf, size_t max_len, uint8_t vic_bank, uint8_t d018, uint8_t d016, uint8_t d011) {
-    if (!buf || max_len < 4) return -1;
-
-    uint8_t chunk_count = buf[3];
-    size_t offset = 4;
-    for (uint8_t i = 0; i < chunk_count; i++) {
-        if (offset >= max_len) return -1;
-        uint8_t cid = buf[offset];
-        if (cid == C64_CHUNK_MEM_WRITE) {
-            if (offset + 5 > max_len) return -1;
-            uint16_t data_len = buf[offset + 3] | (buf[offset + 4] << 8);
-            offset += 5 + data_len;
-        } else if (cid == C64_CHUNK_SID_FRAME) {
-            offset += 1 + 25;
-        } else if (cid == C64_CHUNK_RASTER_LIST) {
-            if (offset + 2 > max_len) return -1;
-            uint8_t count = buf[offset + 1];
-            offset += 2 + (count * 3);
-        } else if (cid == C64_CHUNK_FLIP) {
-            offset += 1 + 4;
-        } else if (cid == C64_CHUNK_PING) {
-            offset += 1 + 1;
-        } else {
-            return -1;
-        }
-    }
-
-    if (offset + 5 > max_len) {
-        return -1;
-    }
+    size_t offset;
+    if (packet_end_offset(buf, max_len, &offset) != 0) return -1;
+    if (offset + 5 > max_len) return -1;
 
     buf[offset] = C64_CHUNK_FLIP;
     buf[offset + 1] = vic_bank;
     buf[offset + 2] = d018;
     buf[offset + 3] = d016;
     buf[offset + 4] = d011;
-    buf[3] = chunk_count + 1;
-
+    buf[3] = (uint8_t)(buf[3] + 1);
     return (int)(offset + 5);
 }
 
 int c64_packet_add_raster_list(uint8_t *buf, size_t max_len, uint8_t count, const c64_raster_entry_t *entries) {
-    if (!buf || (!entries && count > 0) || max_len < 4) return -1;
+    size_t offset;
+    size_t required;
+    uint8_t k;
 
-    uint8_t chunk_count = buf[3];
-    size_t offset = 4;
-    for (uint8_t i = 0; i < chunk_count; i++) {
-        if (offset >= max_len) return -1;
-        uint8_t cid = buf[offset];
-        if (cid == C64_CHUNK_MEM_WRITE) {
-            if (offset + 5 > max_len) return -1;
-            uint16_t data_len = buf[offset + 3] | (buf[offset + 4] << 8);
-            offset += 5 + data_len;
-        } else if (cid == C64_CHUNK_SID_FRAME) {
-            offset += 1 + 25;
-        } else if (cid == C64_CHUNK_RASTER_LIST) {
-            if (offset + 2 > max_len) return -1;
-            uint8_t count_ex = buf[offset + 1];
-            offset += 2 + (count_ex * 3);
-        } else if (cid == C64_CHUNK_FLIP) {
-            offset += 1 + 4;
-        } else if (cid == C64_CHUNK_PING) {
-            offset += 1 + 1;
-        } else {
-            return -1;
-        }
-    }
-
-    size_t required = 2 + (count * 3);
-    if (offset + required > max_len) {
-        return -1;
-    }
+    if (!entries && count > 0) return -1;
+    if (packet_end_offset(buf, max_len, &offset) != 0) return -1;
+    required = 2 + ((size_t)count * 3);
+    if (offset + required > max_len) return -1;
 
     buf[offset] = C64_CHUNK_RASTER_LIST;
     buf[offset + 1] = count;
-    for (uint8_t k = 0; k < count; k++) {
-        buf[offset + 2 + (k * 3)]     = entries[k].line;
-        buf[offset + 2 + (k * 3) + 1] = entries[k].reg_lo;
-        buf[offset + 2 + (k * 3) + 2] = entries[k].val;
+    for (k = 0; k < count; k++) {
+        buf[offset + 2 + ((size_t)k * 3)]     = entries[k].line;
+        buf[offset + 2 + ((size_t)k * 3) + 1] = entries[k].reg_lo;
+        buf[offset + 2 + ((size_t)k * 3) + 2] = entries[k].val;
     }
-    buf[3] = chunk_count + 1;
-
+    buf[3] = (uint8_t)(buf[3] + 1);
     return (int)(offset + required);
 }
 

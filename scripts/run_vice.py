@@ -20,11 +20,12 @@ def main() -> None:
     project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     prg_path = os.path.join(project_root, "c64", "engine.prg")
 
-    # Step 1: Compile unified engine.prg
+    # Step 1: Compile unified engine.prg with ca65 + ld65
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from verify_vice import assemble_c64_prg
+
     print("[runner] Assembling unified c64/engine.prg...")
-    assemble_script = os.path.join(project_root, "tools", "assemble_prg.py")
-    res = subprocess.run([sys.executable, assemble_script])
-    if res.returncode != 0:
+    if not assemble_c64_prg():
         print("[runner] Assembly failed!", file=sys.stderr)
         sys.exit(1)
 

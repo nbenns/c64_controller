@@ -57,7 +57,7 @@ Whenever implementing or modifying features in this repository, AI agents MUST m
 - **Rule:** Agents MUST run this test to verify end-to-end socket parsing and state transitions without physical C64 hardware.
 
 ### 3. UCI PRG Execution + Headless Emulator Verification (`python3 scripts/verify_vice.py` / `make verify`)
-- **Purpose:** Assembles `c64/engine.prg` via `tools/assemble_prg.py`, runs the simulated integration test, executes `c64/engine.prg` on a 6502 CPU against a spec-faithful UCI Network Target model (`tools/test_uci_prg.py`), and boots Flatpak VICE (`net.sf.VICE`) in headless cycle-limited mode as an autostart smoke test.
+- **Purpose:** Assembles `c64/src/engine.s` into `c64/engine.prg` via `ca65`/`ld65` (`c64/c64-asm.cfg`), runs the simulated integration test, executes `c64/engine.prg` on a 6502 CPU against a spec-faithful UCI Network Target model (`tools/test_uci_prg.py`), and boots Flatpak VICE (`net.sf.VICE`) in headless cycle-limited mode as an autostart smoke test.
 - **Rule:** Before marking any milestone or feature complete, agents MUST run `python3 scripts/verify_vice.py` and ensure all checks print `PASSED!`. Note that the VICE check only verifies autostart; VICE has no Ultimate II+ UCI, so `tools/test_uci_prg.py` is the authoritative check of the PRG's UCI state machine.
 
 ### Hardware Deployment & Discovery Helpers

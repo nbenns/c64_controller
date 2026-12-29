@@ -38,14 +38,20 @@ def _configure_c64_lib(lib: ctypes.CDLL) -> None:
 
 
 LIB_PATH = os.path.join(os.path.dirname(__file__), "c", "libc64streamer.so")
-c64_lib = None
-if os.path.exists(LIB_PATH):
-    try:
-        c64_lib = ctypes.CDLL(LIB_PATH)
-        _configure_c64_lib(c64_lib)
-    except Exception as e:
-        print(f"[warning] Could not load {LIB_PATH}: {e}", file=sys.stderr)
-        c64_lib = None
+
+
+def _load_c64_lib() -> ctypes.CDLL:
+    if not os.path.exists(LIB_PATH):
+        raise RuntimeError(
+            f"Required library {LIB_PATH} not found. Build it with `make host-lib` "
+            "(requires gcc: sudo dnf install gcc)."
+        )
+    lib = ctypes.CDLL(LIB_PATH)
+    _configure_c64_lib(lib)
+    return lib
+
+
+c64_lib = _load_c64_lib()
 
 MAGIC = 0xC6
 VERSION = 0x01
@@ -58,18 +64,16 @@ CHUNK_FLIP = 0x04
 CHUNK_PING = 0x05
 
 
-def _build_packet_c(seq: int, chunks: list[bytes]) -> bytes | None:
-    """Delegate packet construction to libc64streamer.so when loaded."""
-    if c64_lib is None:
-        return None
+def build_packet(seq: int, chunks: list[bytes]) -> bytes:
+    """Build packed datagram via libc64streamer.so (magic=0xC6, version=0x01, seq, chunk_count)."""
     total = 4 + sum(len(c) for c in chunks)
     buf = ctypes.create_string_buffer(max(total, 4))
     n = c64_lib.c64_packet_init(buf, len(buf), seq & 0xFF)
     if n < 0:
-        return None
+        raise RuntimeError("c64_packet_init failed")
     for chunk in chunks:
         if not chunk:
-            return None
+            raise ValueError("Empty chunk")
         cid = chunk[0]
         if cid == CHUNK_PING and len(chunk) == 2:
             n = c64_lib.c64_packet_add_ping(buf, len(buf), chunk[1])
@@ -78,14 +82,14 @@ def _build_packet_c(seq: int, chunks: list[bytes]) -> bytes | None:
         elif cid == CHUNK_MEM_WRITE and len(chunk) >= 5:
             addr, data_len = struct.unpack("<HH", chunk[1:5])
             if len(chunk) != 5 + data_len:
-                return None
+                raise ValueError(f"MEM_WRITE length mismatch: expected {5 + data_len}, got {len(chunk)}")
             n = c64_lib.c64_packet_add_mem_write(buf, len(buf), addr, data_len, chunk[5:] if data_len else None)
         elif cid == CHUNK_FLIP and len(chunk) == 5:
             n = c64_lib.c64_packet_add_flip(buf, len(buf), chunk[1], chunk[2], chunk[3], chunk[4])
         elif cid == CHUNK_RASTER_LIST and len(chunk) >= 2:
             count = chunk[1]
             if len(chunk) != 2 + count * 3:
-                return None
+                raise ValueError(f"RASTER_LIST length mismatch: expected {2 + count * 3}, got {len(chunk)}")
             if count > 0:
                 arr = (_C64RasterEntry * count)()
                 for i in range(count):
@@ -94,20 +98,10 @@ def _build_packet_c(seq: int, chunks: list[bytes]) -> bytes | None:
             else:
                 n = c64_lib.c64_packet_add_raster_list(buf, len(buf), 0, None)
         else:
-            return None
+            raise ValueError(f"Unsupported chunk id=0x{cid:02X} len={len(chunk)}")
         if n < 0:
-            return None
+            raise RuntimeError(f"libc64streamer failed adding chunk id=0x{cid:02X}")
     return buf.raw[:n]
-
-
-def build_packet(seq: int, chunks: list[bytes]) -> bytes:
-    """Build packed datagram with 4-byte header: magic(0xC6), version(0x01), seq, chunk_count."""
-    if c64_lib is not None:
-        built = _build_packet_c(seq, chunks)
-        if built is not None:
-            return built
-    header = struct.pack("<BBBB", MAGIC, VERSION, seq & 0xFF, len(chunks))
-    return header + b"".join(chunks)
 
 
 def chunk_ping(token: int = 0) -> bytes:

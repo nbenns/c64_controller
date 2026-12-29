@@ -70,6 +70,5 @@ Host protocol generation is implemented in a portable C library (`host/c/include
 ## Increment 5: Integrated Demo Controller & Polish (Milestone 5)
 - **Host Side (`host/demo.py`):**
   - Standalone combined effect engine driving a tear-free `$3000`/`$3400` double-buffered `$D016` scroller, waving copper split tables, and a 3-voice filtered SID chiptune in sync (50 fps PAL / 60 fps `--ntsc`).
-- **C64 Side (`tools/assemble_prg.py` → `c64/engine.prg`):**
-  - Cycle-documented vblank and split IRQs, UCI `STAT_AV`-gated draining, `OPEN_UDP_LOCAL` + `OPEN_UDP`/`C64U-HELLO` fallback, and automated 6502 UCI model verification (`tools/test_uci_prg.py`).
-  - Note: `c64/src/` (`main.c`, `uci.c`, `sid.c`) retains the earlier C skeleton.
+- **C64 Side (`c64/src/engine.s` + `c64/c64-asm.cfg` → `c64/engine.prg`):**
+  - Pure 6502 `ca65`/`ld65` assembly with cycle-documented vblank and split IRQs, UCI `STAT_AV`-gated draining, `OPEN_UDP_LOCAL` + `OPEN_UDP`/`C64U-HELLO` fallback, and automated 6502 UCI model verification (`tools/test_uci_prg.py`).

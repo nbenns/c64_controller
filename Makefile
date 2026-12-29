@@ -17,13 +17,29 @@ help:
 
 all: c64 host-lib host-test
 
-c64:
-	python3 tools/assemble_prg.py
+host-lib: host/c/libc64streamer.so
 
-run-vice: c64
+host/c/libc64streamer.so: host/c/src/c64_streamer.c host/c/include/c64_streamer.h
+	$(CC) $(CFLAGS) -fPIC -shared -o $@ host/c/src/c64_streamer.c
+
+host-test: host-lib
+	mkdir -p host/c/build
+	$(CC) $(CFLAGS) -o host/c/build/test_streamer host/c/tests/test_streamer.c host/c/src/c64_streamer.c
+	./host/c/build/test_streamer
+	python3 host/streamer.py --test
+	python3 host/demo.py --test
+
+host-dry-run: host-lib
+	python3 host/streamer.py --dry-run --ping
+
+c64: c64/src/engine.s c64/c64-asm.cfg
+	ca65 -t none -o c64/src/engine.o c64/src/engine.s
+	ld65 -C c64/c64-asm.cfg -o c64/engine.prg c64/src/engine.o
+
+run-vice: c64 host-lib
 	python3 scripts/run_vice.py --stream
 
-verify: c64
+verify: c64 host-lib
 	python3 scripts/verify_vice.py
 
 deploy: c64
@@ -33,4 +49,4 @@ discover:
 	python3 tools/discover_c64.py
 
 clean:
-	rm -rf host/c/libc64streamer.so host/c/build
+	rm -rf host/c/libc64streamer.so host/c/build c64/src/engine.o c64/engine.prg c64/engine.map c64/engine.lst
