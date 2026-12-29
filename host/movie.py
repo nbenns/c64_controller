@@ -355,7 +355,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="REU Movie Encoder & Remote Player for C64 + Ultimate II+")
     parser.add_argument("--input", help="Input video file (.mp4/.mkv/.mov/.gif/.webm)")
     parser.add_argument("--demo", action="store_true", help="Generate procedural 3D plasma-tunnel movie")
-    parser.add_argument("--output", default="/tmp/opencode/movie.reu", help="Output .reu file path")
+    parser.add_argument("--output", default="media/movie.reu", help="Output .reu file path")
     parser.add_argument("--mode", choices=["koala", "hires"], default="koala", help="Bitmap mode (default: koala)")
     parser.add_argument("--fps", type=int, default=30, help="Target FPS (15/20/30/60, default: 30)")
     parser.add_argument("--duration", type=float, default=6.0, help="Max movie duration in seconds (default: 6)")

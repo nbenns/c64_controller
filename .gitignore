@@ -8,6 +8,8 @@
 *.dbg
 *.so
 host/c/build/
+media/
+*.reu
 
 # IntelliJ IDEA
 .idea/
