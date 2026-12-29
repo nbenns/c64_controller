@@ -5,5 +5,19 @@
     "docs/PROJECT_SCOPE.md",
     "docs/PROTOCOL.md",
     "docs/MEMORY_MAP.md"
-  ]
+  ],
+  "mcp": {
+    "servers": {
+      "c64": {
+        "type": "local",
+        "protocol": "legacy",
+        "command": ["python3", "-m", "host.python.mcp_server"],
+        "cwd": ".",
+        "environment": {
+          "C64_HOST": "10.0.0.34",
+          "C64_NTSC": "1"
+        }
+      }
+    }
+  }
 }
