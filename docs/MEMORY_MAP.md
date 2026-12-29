@@ -2,13 +2,14 @@
 
 | Address Range | Size | Purpose |
 |---|---|---|
-| `$0002`–`$001A` | 25 B | Engine zero page (UCI state, SID head/tail, FLIP staging, raster split state) |
-| `$00F0`–`$00F4` | 5 B | Temp pointers for `MEM_WRITE` and ASCII screen copy (`$FB`–`$FE` kept free) |
+| `$0002`–`$0023` | 34 B | Engine zero page (UCI state, SID head/tail, FLIP staging, raster & sprite mux state) |
+| `$00F0`–`$00F9` | 7 B | Temp pointers for `MEM_WRITE`, ASCII copy (`$F0`–`$F4`), sprite ptr table (`$F8`–`$F9`); `$FB`–`$FE` free |
 | `$0400`–`$07E7` | 1 KB | Default Screen RAM (status UI) |
-| `$0801`–`$118D` | ~2.4 KB | Unified `c64/engine.prg` (BASIC stub + UCI driver + main loop + IRQ handlers) |
+| `$0801`–`$14FF` | ~3.2 KB | Unified `c64/engine.prg` (BASIC stub + UCI driver + main loop + unified IRQ/mux) |
 | `$1000`–`$1FFF` | 4 KB | VIC-II Bank 0 Character ROM shadow (always visible to VIC-II in Bank 0) |
 | `$3000`–`$33E7` | 1 KB | **Demo Screen Buffer A** (`$D018 = $C4`, used by `host/demo.py` with ROM charset) |
 | `$3400`–`$37E7` | 1 KB | **Demo Screen Buffer B** (`$D018 = $D4`, used by `host/demo.py` with ROM charset) |
+| `$3800`–`$3FFF` | 2 KB | **Sprite Shape RAM (Bank 0):** up to 32 sprites × 64 B (`ptr = $E0..$FF`) |
 | `$4000`–`$7FFF` | 16 KB | **VIC Bank 1** (available for custom bitmaps/charsets/sprites) |
 | `$8000`–`$BFFF` | 16 KB | **VIC Bank 2** (available for custom bitmaps/charsets/sprites) |
 | `$C000`–`$C0FF` | 256 B | **SID Audio Ring Buffer** (page-aligned, 10×25 B lock-free SPSC slots) |
@@ -17,6 +18,8 @@
 | `$C300`–`$C4FF` | 512 B | **UDP Packet Receive Buffer** (current PRG requests max 250 B into `$C300`–`$C3FB`) |
 | `$C500`–`$C51F` | 32 B | **UCI Status String Buffer** (NUL-terminated ASCII, e.g. `00,OK`, `02,NO DATA`) |
 | `$C600`–`$C61F` | 32 B | **UCI Command Construction Buffer** |
+| `$C700`–`$C7FF` | 256 B | **Sprite Multiplex Table (Back Buffer)** (`count:u8` + up to 48 `[x_lo, y, ptr, color, flags]`) |
+| `$C800`–`$C8FF` | 256 B | **Sprite Multiplex Table (Front Buffer)** (swapped from `$C700` on vblank) |
 | `$D000`–`$DFFF` | 4 KB | I/O Space (VIC-II `$D000`, SID `$D400`, Color RAM `$D800`, CIA `$DC00/$DD00`, UCI `$DF1C–$DF1F`) |
 | `$FFFA`–`$FFFF` | 6 B | Direct NMI (`RTI`) and IRQ (`irq_vblank` / `irq_split`) vectors (`$01 = $35`) |
 

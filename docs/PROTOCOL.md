@@ -21,9 +21,15 @@ Each chunk begins with a 1-byte `chunk_id` followed by its payload:
 | `0x03` | `RASTER_LIST` | `count: u8`, entries: `[line: u8, reg_lo: u8, val: u8] * count` | Queue mid-screen VIC-II (`$D000 + reg_lo`) writes |
 | `0x04` | `FLIP` | `vic_bank: u8`, `d018: u8`, `d016: u8`, `d011: u8` | Set `FRAME_READY = 1`; swap atomically on next vblank IRQ |
 | `0x05` | `PING` | `token: u8` | Optional echo / heartbeat (border flash in debug builds) |
+| `0x06` | `SPRITE_LIST` | `count: u8`, entries: `[x_lo: u8, y: u8, ptr: u8, color: u8, flags: u8] * count` | Queue Y-sorted multiplexed sprites (max 48; swapped on vblank) |
+
+`SPRITE_LIST` `flags` bits: `bit 0 = X MSB ($D010)`, `bit 1 = multicolor ($D01C)`,
+`bit 2 = double-X ($D01D)`, `bit 3 = double-Y ($D017)`, `bit 4 = behind bg ($D01B)`.
+`count = 0` disables all hardware sprites (`$D015 = 0`) on the next vblank.
 
 ## Implementation Notes (`c64/engine.prg`)
 - **Packet size cap:** Current `READ_SOCKET` requests up to **250 bytes** per datagram (keeping packets well under Ethernet MTU and fitting inside the single-page `$C300` receive buffer).
 - **`SID_FRAME` (`0x02`):** Queued in a lock-free 256-byte ring buffer at `$C000` (up to 10 frames; overflow frames are dropped cleanly while preserving chunk parsing). Popped 25 bytes/frame via an unrolled loop in the line-250 vblank IRQ.
 - **`RASTER_LIST` (`0x03`):** Max **80** entries (`1 + 80×3 = 241` bytes), double-buffered at `$C100`/`$C200` and swapped on vblank (works standalone or paired with `FLIP`). Consecutive entries sharing the same `line` are coalesced in a single IRQ; `reg_lo` is clamped to VIC-II (`< $2F`); `count = 0` clears the active split table on the next vblank.
 - **`FLIP` (`0x04`):** Staged in zero page and applied atomically in the line-250 vblank IRQ. Preserves the upper 6 IEC bus bits of `$DD00` and masks bit 7 (`RST8`) of `$D011` so the vblank IRQ stays armed.
+- **`SPRITE_LIST` (`0x06`):** Max **48** entries (`1 + 48×5 = 241` bytes), double-buffered at `$C700`/`$C800` and swapped on vblank. The host MUST sort entries by ascending `y` with at most 8 overlapping sprites per scanline; the C64 loads slots 0–7 on vblank and multiplexes entries 8+ round-robin via the unified `irq_raster` dispatcher (waking at `y - 3` for badline headroom, coalesced with `RASTER_LIST`). Each muxed sprite update takes ~245 cycles (~3.8–4 scanlines), so space consecutive sprites `>= 5` scanlines apart and keep `sprites[i].y >= sprites[i-8].y + 24`. Sprite pointers (`screen_base + $03F8`) are derived dynamically from vblank `$DD00` + `$D018`. On NTSC (shorter vblank), `<= 24` sprites per frame is recommended when paired with SID + `RASTER_LIST` updates.

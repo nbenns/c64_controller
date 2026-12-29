@@ -74,6 +74,21 @@ int main(void) {
     assert(buf[17] == C64_CHUNK_RASTER_LIST);
     assert(buf[18] == 0);
 
+    printf("[C Test] Testing c64_packet_add_sprite_list...\n");
+    c64_sprite_entry_t spr[2] = {
+        { 100, 80, 0xE0, 0x07, C64_SPR_FLAG_X_MSB },
+        { 200, 140, 0xE1, 0x03, C64_SPR_FLAG_DBL_X | C64_SPR_FLAG_DBL_Y },
+    };
+    len = c64_packet_init(buf, sizeof(buf), 4);
+    assert(len == 4);
+    len = c64_packet_add_sprite_list(buf, sizeof(buf), 2, spr);
+    assert(len == 4 + 2 + 10);
+    assert(buf[3] == 1);
+    assert(memcmp(&buf[4], "\x06\x02\x64\x50\xe0\x07\x01\xc8\x8c\xe1\x03\x0c", 12) == 0);
+    assert(c64_packet_add_sprite_list(buf, sizeof(buf), 49, spr) == -1);
+    len = c64_packet_add_sprite_list(buf, sizeof(buf), 0, NULL);
+    assert(len == 18 && buf[3] == 2 && buf[16] == C64_CHUNK_SPRITE_LIST && buf[17] == 0);
+
     printf("[C Test] All host C library serialization tests passed!\n");
     return 0;
 }

@@ -4,6 +4,7 @@
 Streams all effects simultaneously over UDP (<= 250 bytes/datagram):
   - Multi-voice SID chiptune (Voice 1 PWM lead, Voice 2 filtered sawtooth bass, Voice 3 drums)
   - Animated sine-wave copper bars (RASTER_LIST with same-line $D020/$D021 coalescing)
+  - 16 multiplexed sine-wave sprites (2x hardware limit via SPRITE_LIST + irq_raster)
   - Smooth pixel-scrolled banner text on row 18 (MEM_WRITE + 38-col $D016 fine scroll)
 
 Run on NTSC hardware:
@@ -29,12 +30,17 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from host.streamer import (
     SID_CLOCK_NTSC,
     SID_CLOCK_PAL,
+    SPRITE_ORB_PTR,
+    SPRITE_SHAPE_ADDR,
+    SPR_FLAG_X_MSB,
+    build_orb_sprite,
     build_packet,
     chunk_flip,
     chunk_mem_write,
     chunk_ping,
     chunk_raster_list,
     chunk_sid_frame,
+    chunk_sprite_list,
     poll_hello,
     to_c64_screen_codes,
 )
@@ -58,6 +64,9 @@ SCROLLER_END_LINE = 203               # just below row 18 (ends line 202)
 MAX_UCI_PACKET_BYTES = 250
 DEMO_BANNER = "C64 ULTIMATE II+ REMOTE DEMO"
 BANNER_ROW_OFF = 2 * 40 + (40 - len(DEMO_BANNER)) // 2
+
+SPRITE_COUNT = 16
+SPRITE_COLORS = [1, 3, 14, 7, 10, 13, 4, 15]
 
 # Color palettes (C64 VIC-II indices 0-15)
 COPPER_GRADIENT = [6, 14, 3, 1, 3, 14, 6]
@@ -208,8 +217,42 @@ def build_raster_splits(frame: int, fine_x: int) -> list[tuple[int, int, int]]:
     return entries
 
 
+def build_sprites(frame: int) -> list[tuple[int, int, int, int, int]]:
+    """Build 16 Y-sorted multiplexed sprites (2x hardware limit).
+
+    - Band 0 (0..7): loaded free in vblank, upper wave at y=76..88 (below row-2 banner).
+    - Band 1 (8..15): multiplexed round-robin by irq_raster, staggered y=118..167
+      with >=5 scanline spacing (badline + coalesced copper split safe) and ending
+      above the row-18 scroller (line 193).
+    """
+    sprites: list[tuple[int, int, int, int, int]] = []
+
+    # Band 0: 8 sprites spanning full screen width (X MSB used on rightmost)
+    band0_y_base = 82 + int(5 * math.sin(frame * 0.08))
+    band0 = []
+    for i in range(8):
+        x = int(52 + i * 32 + 12 * math.sin(frame * 0.06 + i * 0.5))
+        y = band0_y_base + int(3 * math.cos(frame * 0.10 + i * 0.8))
+        color = SPRITE_COLORS[(i + (frame // 8)) % len(SPRITE_COLORS)]
+        flags = SPR_FLAG_X_MSB if x >= 256 else 0
+        band0.append((x & 0xFF, y, SPRITE_ORB_PTR, color, flags))
+    band0.sort(key=lambda s: s[1])
+    sprites.extend(band0)
+
+    # Band 1: 8 multiplexed sine-helix sprites reusing HW slots 0..7
+    for i in range(8):
+        idx = 8 + i
+        x = int(172 + 118 * math.sin(frame * 0.055 + i * 0.55))
+        y = 118 + i * 7  # 118, 125, 132, 139, 146, 153, 160, 167 (ends at 188 < 193)
+        color = SPRITE_COLORS[(idx + (frame // 6)) % len(SPRITE_COLORS)]
+        flags = SPR_FLAG_X_MSB if x >= 256 else 0
+        sprites.append((x & 0xFF, y, SPRITE_ORB_PTR, color, flags))
+
+    return sprites
+
+
 def build_screen_init_packets(start_seq: int = 0) -> list[bytes]:
-    """Build packets to clear both $3000/$3400 screens, draw the banner, and paint color RAM."""
+    """Build packets to clear both $3000/$3400 screens, draw the banner, paint color RAM, and upload sprite shape."""
     pkts: list[bytes] = []
     seq = start_seq
     blank_200 = bytes([0x20] * 200)
@@ -231,6 +274,10 @@ def build_screen_init_packets(start_seq: int = 0) -> list[bytes]:
         chunk_mem_write(COLOR_RAM_BASE + BANNER_ROW_OFF, bytes([1] * len(banner_codes))),
         chunk_mem_write(COLOR_ROW18_ADDR, SCROLLER_COLOR_WASH),
     ]))
+    seq = (seq + 1) & 0xFF
+
+    # Upload 64-byte orb sprite shape at $3800 (Bank 0 ptr $E0)
+    pkts.append(build_packet(seq, [chunk_mem_write(SPRITE_SHAPE_ADDR, build_orb_sprite())]))
     return pkts
 
 
@@ -273,15 +320,17 @@ def build_demo_frame(
         chunks.append(chunk_mem_write(back_base + SCROLLER_ROW_OFF, next_window))
 
     chunks.append(chunk_raster_list(build_raster_splits(frame, fine_x)))
+    chunks.append(chunk_sprite_list(build_sprites(frame)))
     return build_packet(seq, chunks)
 
 
 def build_cleanup_packet(seq: int) -> bytes:
-    """Mute SID, clear RASTER_LIST, restore idle status screen ($0400, $D018=$14), $D016=0x08, green border."""
+    """Mute SID, clear RASTER_LIST & sprites, restore idle status screen ($0400, $D018=$14), $D016=0x08, green border."""
     return build_packet(seq, [
         chunk_sid_frame(bytes(25)),
         chunk_flip(0, IDLE_D018, d016=0x08, d011=0x1B),
         chunk_raster_list([]),
+        chunk_sprite_list([]),
         chunk_ping(0x05),
     ])
 
@@ -315,6 +364,17 @@ def run_self_tests() -> None:
                 assert 0 <= reg_lo <= 0x2E, f"reg_lo ${reg_lo:02X} outside VIC-II"
                 assert 0 <= val <= 0xFF
                 prev = line
+
+            # Verify multiplexed sprites are Y-sorted, reuse slots cleanly, and leave mux headroom
+            sprites = build_sprites(frame)
+            assert len(sprites) == SPRITE_COUNT
+            for i in range(1, len(sprites)):
+                assert sprites[i][1] >= sprites[i - 1][1], f"sprites out of Y order at {i}"
+            for i in range(8, len(sprites)):
+                assert sprites[i][1] >= sprites[i - 8][1] + 24, f"sprite {i} overlaps slot {i - 8}"
+                assert sprites[i][1] + 21 <= SCROLLER_START_LINE, f"sprite {i} hits scroller"
+                if i >= 9:
+                    assert sprites[i][1] - sprites[i - 1][1] >= 5, f"sprite {i} too close to {i - 1}"
 
     # Verify every step in the 64-step chiptune pattern resolves cleanly
     for step in range(len(LEAD_PATTERN)):

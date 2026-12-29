@@ -15,6 +15,16 @@ class _C64RasterEntry(ctypes.Structure):
     _fields_ = [("line", ctypes.c_uint8), ("reg_lo", ctypes.c_uint8), ("val", ctypes.c_uint8)]
 
 
+class _C64SpriteEntry(ctypes.Structure):
+    _fields_ = [
+        ("x_lo", ctypes.c_uint8),
+        ("y", ctypes.c_uint8),
+        ("ptr", ctypes.c_uint8),
+        ("color", ctypes.c_uint8),
+        ("flags", ctypes.c_uint8),
+    ]
+
+
 def _configure_c64_lib(lib: ctypes.CDLL) -> None:
     lib.c64_packet_init.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint8]
     lib.c64_packet_init.restype = ctypes.c_int
@@ -35,6 +45,10 @@ def _configure_c64_lib(lib: ctypes.CDLL) -> None:
         ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint8, ctypes.POINTER(_C64RasterEntry)
     ]
     lib.c64_packet_add_raster_list.restype = ctypes.c_int
+    lib.c64_packet_add_sprite_list.argtypes = [
+        ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint8, ctypes.POINTER(_C64SpriteEntry)
+    ]
+    lib.c64_packet_add_sprite_list.restype = ctypes.c_int
 
 
 LIB_PATH = os.path.join(os.path.dirname(__file__), "c", "libc64streamer.so")
@@ -62,6 +76,18 @@ CHUNK_SID_FRAME = 0x02
 CHUNK_RASTER_LIST = 0x03
 CHUNK_FLIP = 0x04
 CHUNK_PING = 0x05
+CHUNK_SPRITE_LIST = 0x06
+
+SPR_FLAG_X_MSB = 0x01
+SPR_FLAG_MC = 0x02
+SPR_FLAG_DBL_X = 0x04
+SPR_FLAG_DBL_Y = 0x08
+SPR_FLAG_PRIO = 0x10
+
+SPRITE_SHAPE_ADDR = 0x3800
+SPRITE_ORB_PTR = SPRITE_SHAPE_ADDR // 64  # Bank 0 ptr $E0
+SPRITE_MAX_COUNT = 48
+SPRITE_TEST_COLORS = [1, 3, 14, 7, 10, 13, 4, 15]
 
 
 def build_packet(seq: int, chunks: list[bytes]) -> bytes:
@@ -97,6 +123,18 @@ def build_packet(seq: int, chunks: list[bytes]) -> bytes:
                 n = c64_lib.c64_packet_add_raster_list(buf, len(buf), count, arr)
             else:
                 n = c64_lib.c64_packet_add_raster_list(buf, len(buf), 0, None)
+        elif cid == CHUNK_SPRITE_LIST and len(chunk) >= 2:
+            count = chunk[1]
+            if len(chunk) != 2 + count * 5:
+                raise ValueError(f"SPRITE_LIST length mismatch: expected {2 + count * 5}, got {len(chunk)}")
+            if count > 0:
+                arr = (_C64SpriteEntry * count)()
+                for i in range(count):
+                    b = 2 + i * 5
+                    arr[i] = _C64SpriteEntry(chunk[b], chunk[b + 1], chunk[b + 2], chunk[b + 3], chunk[b + 4])
+                n = c64_lib.c64_packet_add_sprite_list(buf, len(buf), count, arr)
+            else:
+                n = c64_lib.c64_packet_add_sprite_list(buf, len(buf), 0, None)
         else:
             raise ValueError(f"Unsupported chunk id=0x{cid:02X} len={len(chunk)}")
         if n < 0:
@@ -134,6 +172,106 @@ def chunk_raster_list(entries: list[tuple[int, int, int]]) -> bytes:
     for line, reg, val in entries:
         out.extend(struct.pack("<BBB", line & 0xFF, reg & 0xFF, val & 0xFF))
     return bytes(out)
+
+
+def chunk_sprite_list(entries: list[tuple[int, int, int, int, int]]) -> bytes:
+    """Build CHUNK_SPRITE_LIST payload (chunk_id=0x06, count:u8, [x_lo, y, ptr, color, flags]*count).
+
+    Entries should be sorted by ascending y with at most 8 overlapping per scanline.
+    Use x_lo = x & 0xFF and flags |= SPR_FLAG_X_MSB when x >= 256.
+    """
+    if len(entries) > SPRITE_MAX_COUNT:
+        raise ValueError(f"Too many multiplexed sprites (max {SPRITE_MAX_COUNT})")
+    out = bytearray(struct.pack("<BB", CHUNK_SPRITE_LIST, len(entries) & 0xFF))
+    for x_lo, y, ptr, color, flags in entries:
+        out.extend(struct.pack("<BBBBB", x_lo & 0xFF, y & 0xFF, ptr & 0xFF, color & 0xFF, flags & 0xFF))
+    return bytes(out)
+
+
+def build_orb_sprite() -> bytes:
+    """Build a crisp 24x21 glowing orb sprite (64 bytes, padded for VIC-II)."""
+    rows = [
+        "........########........",
+        "......############......",
+        "....################....",
+        "...#####..###########...",
+        "..#####....###########..",
+        "..####.....###########..",
+        ".######...#############.",
+        ".######################.",
+        "########################",
+        "########################",
+        "########################",
+        "########################",
+        "########################",
+        ".######################.",
+        ".######################.",
+        "..####################..",
+        "..####################..",
+        "...##################...",
+        "....################....",
+        "......############......",
+        "........########........",
+    ]
+    data = bytearray()
+    for row in rows:
+        bits = row.replace(".", "0").replace("#", "1")
+        data.append(int(bits[0:8], 2))
+        data.append(int(bits[8:16], 2))
+        data.append(int(bits[16:24], 2))
+    data.append(0)  # 64th padding byte
+    return bytes(data)
+
+
+def build_test_sprites(count: int, frame: int) -> list[tuple[int, int, int, int, int]]:
+    """Build `count` (1..48) Y-sorted animated sprites below the status UI (y=94..229)."""
+    import math
+
+    if not 1 <= count <= SPRITE_MAX_COUNT:
+        raise ValueError(f"sprite count must be between 1 and {SPRITE_MAX_COUNT}, got {count}")
+
+    sprites: list[tuple[int, int, int, int, int]] = []
+    if count <= 8:
+        # Fits in hardware slots 0..7 without multiplexing
+        for i in range(count):
+            x = int(56 + i * 32 + 12 * math.sin(frame * 0.06 + i * 0.6))
+            y = int(152 + 24 * math.sin(frame * 0.08 + i * 0.7))
+            color = SPRITE_TEST_COLORS[(i + (frame // 8)) % len(SPRITE_TEST_COLORS)]
+            flags = SPR_FLAG_X_MSB if x >= 256 else 0
+            sprites.append((x & 0xFF, y, SPRITE_ORB_PTR, color, flags))
+        sprites.sort(key=lambda s: s[1])
+        return sprites
+
+    # Band 0 (0..7): loaded free in vblank at y=94..98 (clears row 4 status UI)
+    band0_base = 94
+    band0 = []
+    for i in range(8):
+        x = int(52 + i * 32 + 12 * math.sin(frame * 0.06 + i * 0.5))
+        y = band0_base + int(2 + 2 * math.cos(frame * 0.10 + i * 0.8))
+        color = SPRITE_TEST_COLORS[(i + (frame // 8)) % len(SPRITE_TEST_COLORS)]
+        flags = SPR_FLAG_X_MSB if x >= 256 else 0
+        band0.append((x & 0xFF, y, SPRITE_ORB_PTR, color, flags))
+    band0.sort(key=lambda s: s[1])
+    sprites.extend(band0)
+
+    # Muxed sprites (8..count-1): spread evenly across y=122..229
+    # Wait: gap >= 5 scanlines holds for up to 30 total sprites (22 muxed).
+    mux_count = count - 8
+    mux_start_y = 122
+    mux_max_y = 229  # 229 + 21 = 250 (vblank)
+    if mux_count == 1:
+        step_y = 0.0
+    else:
+        step_y = min(14.0, (mux_max_y - mux_start_y) / (mux_count - 1))
+    for k in range(mux_count):
+        idx = 8 + k
+        x = int(172 + 118 * math.sin(frame * 0.055 + idx * 0.55))
+        y = min(mux_max_y, mux_start_y + int(round(k * step_y)))
+        color = SPRITE_TEST_COLORS[(idx + (frame // 6)) % len(SPRITE_TEST_COLORS)]
+        flags = SPR_FLAG_X_MSB if x >= 256 else 0
+        sprites.append((x & 0xFF, y, SPRITE_ORB_PTR, color, flags))
+
+    return sprites
 
 
 def to_c64_screen_codes(text: str) -> bytes:
@@ -236,6 +374,27 @@ def run_unit_tests() -> None:
     assert pkt_raster[7] == 0x20
     assert pkt_raster[8] == 0x02
     assert pkt_raster[9] == 200
+
+    # Test SPRITE_LIST
+    pkt_spr = build_packet(6, [chunk_sprite_list([
+        (100, 80, 0xE0, 0x07, SPR_FLAG_X_MSB),
+        (200, 140, 0xE1, 0x03, SPR_FLAG_DBL_X | SPR_FLAG_DBL_Y),
+    ])])
+    assert pkt_spr == bytes.fromhex("c601060106026450e00701c88ce1030c"), pkt_spr.hex()
+    assert build_packet(7, [chunk_sprite_list([])]) == bytes.fromhex("c60107010600")
+    assert len(build_orb_sprite()) == 64
+    for count in (1, 8, 16, 24, 30, 48):
+        spr_list = build_test_sprites(count, frame=10)
+        assert len(spr_list) == count
+        assert len(build_packet(8, [chunk_sprite_list(spr_list)])) <= 250
+        for i in range(1, len(spr_list)):
+            assert spr_list[i][1] >= spr_list[i - 1][1], f"count={count} unsorted at {i}"
+        assert spr_list[-1][1] <= 229, f"count={count} extends past vblank"
+        if 8 < count <= 30:
+            for i in range(8, count):
+                assert spr_list[i][1] >= spr_list[i - 8][1] + 24
+                if i >= 9:
+                    assert spr_list[i][1] - spr_list[i - 1][1] >= 5
     
     # Test C64U-HELLO discovery (older firmware with ephemeral local UDP port)
     rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -285,6 +444,9 @@ def main() -> None:
     parser.add_argument("--stream-audio", action="store_true", help="Stream real-time SID audio frames")
     parser.add_argument("--stream-text", action="store_true", help="Stream double-buffered text frames")
     parser.add_argument("--stream-copper", action="store_true", help="Stream animated RASTER_LIST copper bars")
+    parser.add_argument("--stream-sprites", action="store_true", help="Stream standalone multiplexed SPRITE_LIST test")
+    parser.add_argument("--sprite-count", type=int, default=16,
+                        help="Number of sprites for --stream-sprites (1..48, default 16)")
     parser.add_argument("--token", type=int, default=0x05, help="PING token value for border color")
     parser.add_argument("--ntsc", action="store_true",
                         help="Use NTSC timing (60 fps, 1,022,727 Hz SID clock); default is PAL (50 fps)")
@@ -341,6 +503,52 @@ def main() -> None:
     frame_hz = 60 if args.ntsc else 50
     frame_dt = 1.0 / frame_hz
     region = "NTSC" if args.ntsc else "PAL"
+
+    if args.stream_sprites:
+        if not 1 <= args.sprite_count <= SPRITE_MAX_COUNT:
+            print(f"[streamer] ERROR: --sprite-count must be between 1 and {SPRITE_MAX_COUNT} (got {args.sprite_count})",
+                  file=sys.stderr)
+            sys.exit(2)
+        if args.ntsc and args.sprite_count > 24:
+            print(f"[streamer] NOTE: {args.sprite_count} sprites may exceed NTSC vblank budget (recommended <= 24).",
+                  file=sys.stderr)
+        if args.sprite_count > 30:
+            print(f"[streamer] NOTE: {args.sprite_count} sprites packs muxed rows < 5 lines apart; "
+                  "lower sprites may clip on real hardware.", file=sys.stderr)
+
+        print(f"[streamer] Streaming {args.sprite_count} sprites to {target[0]}:{target[1]} ({frame_hz} fps {region})...")
+        seq = 0
+        # Upload 64-byte orb shape to Bank 0 sprite RAM ($3800, ptr $E0)
+        shape_pkt = build_packet(seq, [chunk_mem_write(SPRITE_SHAPE_ADDR, build_orb_sprite())])
+        if args.dry_run:
+            print(f"[dry-run] upload sprite shape addr=${SPRITE_SHAPE_ADDR:04X} ptr=${SPRITE_ORB_PTR:02X} len={len(shape_pkt)}")
+        else:
+            sock.sendto(shape_pkt, target)
+            sleep_polling(0.03)
+        seq = (seq + 1) & 0xFF
+
+        try:
+            for frame in range(frame_hz * 10):  # ~10 seconds
+                learn_hello()
+                sprites = build_test_sprites(args.sprite_count, frame)
+                pkt = build_packet(seq, [chunk_sprite_list(sprites)])
+                if args.dry_run:
+                    if frame < 5:
+                        ys = [s[1] for s in sprites]
+                        print(f"[dry-run] frame={frame} count={len(sprites)} len={len(pkt)} y_range={ys[0]}..{ys[-1]}")
+                else:
+                    sock.sendto(pkt, target)
+                seq = (seq + 1) & 0xFF
+                sleep_polling(frame_dt)
+        except KeyboardInterrupt:
+            print("[streamer] Sprite streaming stopped.")
+        finally:
+            if not args.dry_run:
+                cleanup = build_packet(seq, [chunk_sprite_list([]), chunk_ping(0x05)])
+                sock.sendto(cleanup, target)
+                time.sleep(0.03)
+                sock.sendto(cleanup, target)
+        return
 
     if args.stream_copper:
         import math

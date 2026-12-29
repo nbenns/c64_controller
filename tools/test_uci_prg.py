@@ -11,7 +11,21 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from host.streamer import build_packet, chunk_flip, chunk_mem_write, chunk_ping, chunk_sid_frame, build_sid_registers, chunk_raster_list
+from host.streamer import (
+    SPR_FLAG_DBL_X,
+    SPR_FLAG_DBL_Y,
+    SPR_FLAG_MC,
+    SPR_FLAG_PRIO,
+    SPR_FLAG_X_MSB,
+    build_packet,
+    build_sid_registers,
+    chunk_flip,
+    chunk_mem_write,
+    chunk_ping,
+    chunk_raster_list,
+    chunk_sid_frame,
+    chunk_sprite_list,
+)
 
 PRG_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "c64", "engine.prg")
 
@@ -23,7 +37,7 @@ class CPU:
         self.a = self.x = self.y = 0
         self.sp = 0xFD
         self.pc = 0x080D
-        self.c = self.z = self.i = self.d = False
+        self.c = self.z = self.i = self.d = self.n = False
         self.cycles = 0
         self.cpu_port = bytearray([0x2F, 0x37])
 
@@ -77,6 +91,7 @@ class CPU:
 
     def set_nz(self, v):
         self.z = (v & 0xFF) == 0
+        self.n = (v & 0x80) != 0
 
     def step(self):
         irq_req = False
@@ -178,10 +193,14 @@ class CPU:
             self.a &= self.fetch(); self.set_nz(self.a)
         elif op == 0x25:  # AND zp
             self.a &= self.read(self.fetch()); self.set_nz(self.a)
+        elif op == 0x39:  # AND abs,Y
+            base = self.fetch16(); self.a &= self.read((base + self.y) & 0xFFFF); self.set_nz(self.a)
         elif op == 0x09:  # ORA imm
             self.a |= self.fetch(); self.set_nz(self.a)
         elif op == 0x05:  # ORA zp
             self.a |= self.read(self.fetch()); self.set_nz(self.a)
+        elif op == 0x19:  # ORA abs,Y
+            base = self.fetch16(); self.a |= self.read((base + self.y) & 0xFFFF); self.set_nz(self.a)
         elif op == 0x49:  # EOR imm
             self.a ^= self.fetch(); self.set_nz(self.a)
         elif op == 0xE6:  # INC zp
@@ -210,9 +229,15 @@ class CPU:
             self.c = self.a & 1; self.a >>= 1; self.set_nz(self.a)
         elif op == 0x0A:  # ASL
             self.c = (self.a & 0x80) != 0; self.a = (self.a << 1) & 0xFF; self.set_nz(self.a)
-        elif op in (0xF0, 0xD0, 0x90, 0xB0):  # relative branches
+        elif op in (0xF0, 0xD0, 0x90, 0xB0, 0x30):  # relative branches
             offset = self.fetch()
-            taken = (self.z if op == 0xF0 else not self.z if op == 0xD0 else self.c if op == 0xB0 else not self.c)
+            taken = (
+                self.z if op == 0xF0 else
+                not self.z if op == 0xD0 else
+                self.c if op == 0xB0 else
+                not self.c if op == 0x90 else
+                self.n
+            )
             if taken:
                 self.pc = (self.pc + (offset - 256 if offset >= 128 else offset)) & 0xFFFF
         elif op == 0x4C:  # JMP abs
@@ -360,12 +385,14 @@ class IO:
         self.color = view[0xD800:0xDC00]   # live view of color RAM
         self.sid = view[0xD400:0xD419]     # live view of SID registers
         self.vic = {}
+        self.raster_line = 10  # live VIC-II beam line read from $D012 (separate from compare write)
         # Model CIA1/CIA2 ICR interrupt masks (C64 boots with CIA1 Timer A IRQ enabled)
         self.cia1_mask = 0x01
         self.cia1_flag = 0x00
         self.cia2_mask = 0x00
         self.cia2_flag = 0x00
         self.read_hooks = {
+            0xD012: lambda: self.raster_line & 0xFF,
             0xDF1C: self._uci_ctrl_read,
             0xDF1D: lambda: id_byte,
             0xDF1E: self._uci_data,
@@ -662,6 +689,157 @@ def main():
         cpu.step()
     assert cpu.mem[0xC200] == 0 and io.vic.get("d012") == 0xFA, "empty RASTER_LIST did not clear $C200"
     print("[uci-test] RASTER_LIST double-buffer, same-line coalescing, VIC clamp & clear: PASSED")
+
+    # Verify SPRITE_LIST multiplexing (12 sprites > 8 hardware limit), dynamic ptr table,
+    # coalescing with RASTER_LIST, flag set/clear, vblank reload, and count=0 disable.
+    sprites_12 = [
+        (24 + i * 24, 60 + i * 2, 0xE0 + i, 1 + (i % 7),
+         (SPR_FLAG_X_MSB if i == 7 else 0) | (SPR_FLAG_MC if i == 0 else 0) |
+         (SPR_FLAG_DBL_X if i == 1 else 0) | (SPR_FLAG_DBL_Y if i == 2 else 0) |
+         (SPR_FLAG_PRIO if i == 3 else 0))
+        for i in range(8)
+    ] + [
+        # Multiplexed sprites 8..11 reuse HW slots 0..3; sprite 8 wakes at 123 - 3 = 120
+        (100, 123, 0xE8, 0x0A, SPR_FLAG_X_MSB),   # slot 0 (clears MC, sets X_MSB)
+        (140, 140, 0xE9, 0x0B, 0x00),             # slot 1 (clears DBL_X)
+        (180, 160, 0xEA, 0x0C, SPR_FLAG_PRIO),    # slot 2 (clears DBL_Y, sets PRIO)
+        (220, 180, 0xEB, 0x0D, 0x00),             # slot 3 (clears PRIO)
+    ]
+    spr_pkt = build_packet(42, [
+        chunk_flip(0, 0xC4, d016=0x08, d011=0x1B),  # Bank 0 screen $3000 -> ptr table $33F8
+        chunk_raster_list([(120, 0x20, 0x06)]),     # same line as sprite[8] wake (123-3=120)!
+        chunk_sprite_list(sprites_12),
+        chunk_ping(2),
+    ])
+    assert len(spr_pkt) <= 250
+    io.uci.incoming.append(spr_pkt)
+    for _ in range(200000):
+        cpu.step()
+        if io.border == 2 and uci.state == 0:
+            break
+    assert io.border == 2, "trailing PING after SPRITE_LIST did not execute"
+    assert cpu.mem[0xC700] == 12 and cpu.mem[0xC800] == 0, "SPRITE_LIST did not stage to $C700"
+    assert cpu.mem[0xD015] == 0, "SPRITE_LIST wrote $D015 outside vblank IRQ"
+
+    # Vblank: FLIP to $3000, swap $C700->$C800, load sprites 0..7, arm irq_raster at line 120
+    io.vic["d019"] = io.vic.get("d019", 0) | 0x81
+    for _ in range(4000):
+        cpu.step()
+        if io.vic.get("d012") == 120:
+            break
+    assert cpu.mem[0xC800] == 12, "vblank did not swap $C700 -> $C800"
+    assert io.vic.get("d018") == 0xC4, "vblank did not apply FLIP to $3000"
+    assert cpu.mem[0xD015] == 0xFF, f"expected all 8 HW sprites enabled, got ${cpu.mem[0xD015]:02X}"
+    assert cpu.mem[0xD010] == 0x80, f"expected X_MSB bit 7 only, got ${cpu.mem[0xD010]:02X}"
+    assert cpu.mem[0xD01C] == 0x01, f"expected MC bit 0 only, got ${cpu.mem[0xD01C]:02X}"
+    assert cpu.mem[0xD01D] == 0x02, f"expected DBL_X bit 1 only, got ${cpu.mem[0xD01D]:02X}"
+    assert cpu.mem[0xD017] == 0x04, f"expected DBL_Y bit 2 only, got ${cpu.mem[0xD017]:02X}"
+    assert cpu.mem[0xD01B] == 0x08, f"expected PRIO bit 3 only, got ${cpu.mem[0xD01B]:02X}"
+    for i in range(8):
+        assert cpu.mem[0xD000 + i * 2] == sprites_12[i][0]
+        assert cpu.mem[0xD001 + i * 2] == sprites_12[i][1]
+        assert cpu.mem[0x33F8 + i] == sprites_12[i][2], f"sprite ptr {i} wrong at $33F8"
+        assert cpu.mem[0xD027 + i] == sprites_12[i][3]
+    assert io.vic.get("d012") == 120, f"expected irq_raster armed at 120, got {io.vic.get('d012')}"
+
+    # Fire line 120: must coalesce RASTER_LIST (border=6) AND mux sprite 8 into HW slot 0
+    io.raster_line = 120
+    io.vic["d019"] = io.vic.get("d019", 0) | 0x81
+    for _ in range(1000):
+        cpu.step()
+        if io.vic.get("d012") == 137:  # sprite 9 wake = 140 - 3
+            break
+    assert io.border == 6, "coalesced RASTER_LIST write did not fire on line 120"
+    assert cpu.mem[0xD000] == 100 and cpu.mem[0xD001] == 123
+    assert cpu.mem[0x33F8] == 0xE8 and cpu.mem[0xD027] == 0x0A
+    assert cpu.mem[0xD010] == 0x81, "sprite 8 did not set X_MSB bit 0"
+    assert cpu.mem[0xD01C] == 0x00, "sprite 8 did not clear MC bit 0"
+    assert io.vic.get("d012") == 137
+
+    # Fire remaining mux lines (137, 157, 177 -> re-arm vblank $FA)
+    for cur_line, expected_next in ((137, 157), (157, 177), (177, 0xFA)):
+        io.raster_line = cur_line
+        io.vic["d019"] = io.vic.get("d019", 0) | 0x81
+        for _ in range(1000):
+            cpu.step()
+            if io.vic.get("d012") == expected_next:
+                break
+        assert io.vic.get("d012") == expected_next, f"expected next line {expected_next}, got {io.vic.get('d012')}"
+    assert cpu.mem[0xD002] == 140 and cpu.mem[0xD003] == 140 and cpu.mem[0xD01D] == 0x00
+    assert cpu.mem[0xD004] == 180 and cpu.mem[0xD005] == 160 and cpu.mem[0xD017] == 0x00 and cpu.mem[0xD01B] == 0x04
+    assert cpu.mem[0xD006] == 220 and cpu.mem[0xD007] == 180 and cpu.mem[0xD01B] == 0x04
+    assert cpu.mem[0x33FB] == 0xEB and cpu.mem[0xD02A] == 0x0D
+
+    # Next vblank MUST reload original sprites 0..7 into HW slots 0..7
+    io.vic["d019"] = io.vic.get("d019", 0) | 0x81
+    for _ in range(4000):
+        cpu.step()
+        if io.vic.get("d012") == 120:
+            break
+    assert cpu.mem[0x33F8] == 0xE0 and cpu.mem[0xD000] == sprites_12[0][0]
+    assert cpu.mem[0xD01C] == 0x01 and cpu.mem[0xD01D] == 0x02
+
+    # Verify catch-up guard & fast path: if live beam already passed sprite 9's wake (137),
+    # irq_raster MUST dispatch sprite 9 immediately instead of waiting a full frame.
+    io.raster_line = 140  # past sprite 9 wake (137), before sprite 10 wake (157)
+    io.vic["d019"] = io.vic.get("d019", 0) | 0x81
+    for _ in range(2000):
+        cpu.step()
+        if io.vic.get("d012") == 157:
+            break
+    assert io.vic.get("d012") == 157, f"catch-up guard missed sprite 9: d012={io.vic.get('d012')}"
+    assert cpu.mem[0xD002] == 140 and cpu.mem[0xD003] == 140, "catch-up guard did not update sprite 9"
+
+    # Drain remaining lines (157, 177 -> $FA)
+    for cur_line, expected_next in ((157, 177), (177, 0xFA)):
+        io.raster_line = cur_line
+        io.vic["d019"] = io.vic.get("d019", 0) | 0x81
+        for _ in range(1000):
+            cpu.step()
+            if io.vic.get("d012") == expected_next:
+                break
+    assert io.vic.get("d012") == 0xFA
+
+    # Test plain-sprite fast path (no bits 1-4 -> ZP_SPR_EXT_ACT stays 0, $D01C/$D01D/$D017/$D01B = 0)
+    plain_sprites = [(40 + i * 24, 100 + i * 4, 0xE0, 1 + (i % 7), SPR_FLAG_X_MSB if i >= 7 else 0) for i in range(10)]
+    io.uci.incoming.append(build_packet(44, [chunk_raster_list([]), chunk_sprite_list(plain_sprites)]))
+    for _ in range(200000):
+        cpu.step()
+        if cpu.mem[0x1B] == 1 and cpu.mem[0xC700] == 10 and uci.state == 0:
+            break
+    assert cpu.mem[0x1B] == 1 and cpu.mem[0xC700] == 10, "plain_sprites did not finish staging"
+    io.raster_line = 250
+    io.vic["d019"] = io.vic.get("d019", 0) | 0x81
+    for _ in range(4000):
+        cpu.step()
+        if io.vic.get("d012") == 129:  # sprite 8 y=132 -> wake 129
+            break
+    assert cpu.mem[0x23] == 0, "ZP_SPR_EXT_ACT should stay 0 for plain sprites"
+    assert cpu.mem[0xD01C] == 0 and cpu.mem[0xD01D] == 0 and cpu.mem[0xD017] == 0 and cpu.mem[0xD01B] == 0
+    assert io.vic.get("d012") == 129
+    for cur_line, expected_next in ((129, 133), (133, 0xFA)):
+        io.raster_line = cur_line
+        io.vic["d019"] = io.vic.get("d019", 0) | 0x81
+        for _ in range(1000):
+            cpu.step()
+            if io.vic.get("d012") == expected_next:
+                break
+    assert io.vic.get("d012") == 0xFA
+
+    # Send count=0 SPRITE_LIST + trailing PING to disable all sprites
+    clr_spr_pkt = build_packet(45, [chunk_raster_list([]), chunk_sprite_list([]), chunk_ping(5)])
+    io.uci.incoming.append(clr_spr_pkt)
+    for _ in range(200000):
+        cpu.step()
+        if io.border == 5 and uci.state == 0:
+            break
+    assert io.border == 5, "trailing PING after empty SPRITE_LIST did not execute"
+    io.raster_line = 250
+    io.vic["d019"] = io.vic.get("d019", 0) | 0x81
+    for _ in range(1000):
+        cpu.step()
+    assert cpu.mem[0xC800] == 0 and cpu.mem[0xD015] == 0 and io.vic.get("d012") == 0xFA
+    print("[uci-test] SPRITE_LIST 12-sprite mux, dynamic ptrs, coalescing, flags & clear: PASSED")
     print(f"[uci-test] Executed {cpu.cycles} 6502 cycles against spec-faithful UCI model. ALL PASSED!")
 
     # Older firmware without OPEN_UDP_LOCAL should fall back to OPEN_UDP ($03 $08)

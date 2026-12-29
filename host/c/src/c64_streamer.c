@@ -57,6 +57,12 @@ static int packet_end_offset(const uint8_t *buf, size_t max_len, size_t *out_off
         } else if (cid == C64_CHUNK_PING) {
             if (offset + 2 > max_len) return -1;
             offset += 2;
+        } else if (cid == C64_CHUNK_SPRITE_LIST) {
+            uint8_t count;
+            if (offset + 2 > max_len) return -1;
+            count = buf[offset + 1];
+            if (offset + 2 + (size_t)count * 5 > max_len) return -1;
+            offset += 2 + ((size_t)count * 5);
         } else {
             return -1; /* Unknown chunk */
         }
@@ -148,6 +154,31 @@ int c64_packet_add_raster_list(uint8_t *buf, size_t max_len, uint8_t count, cons
         buf[offset + 2 + ((size_t)k * 3)]     = entries[k].line;
         buf[offset + 2 + ((size_t)k * 3) + 1] = entries[k].reg_lo;
         buf[offset + 2 + ((size_t)k * 3) + 2] = entries[k].val;
+    }
+    buf[3] = (uint8_t)(buf[3] + 1);
+    return (int)(offset + required);
+}
+
+int c64_packet_add_sprite_list(uint8_t *buf, size_t max_len, uint8_t count, const c64_sprite_entry_t *entries) {
+    size_t offset;
+    size_t required;
+    uint8_t k;
+
+    if (count > 48) return -1;
+    if (!entries && count > 0) return -1;
+    if (packet_end_offset(buf, max_len, &offset) != 0) return -1;
+    required = 2 + ((size_t)count * 5);
+    if (offset + required > max_len) return -1;
+
+    buf[offset] = C64_CHUNK_SPRITE_LIST;
+    buf[offset + 1] = count;
+    for (k = 0; k < count; k++) {
+        size_t base = offset + 2 + ((size_t)k * 5);
+        buf[base + 0] = entries[k].x_lo;
+        buf[base + 1] = entries[k].y;
+        buf[base + 2] = entries[k].ptr;
+        buf[base + 3] = entries[k].color;
+        buf[base + 4] = entries[k].flags;
     }
     buf[3] = (uint8_t)(buf[3] + 1);
     return (int)(offset + required);
