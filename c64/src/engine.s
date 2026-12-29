@@ -209,13 +209,15 @@ ident_ok:
 check_unknown_cmd:
         lda STAT_BUF
         cmp #$32                ; '2'
-        beq :+
+        beq cmd_is_2
         jmp init_failed
-:       lda STAT_BUF + 1
+cmd_is_2:
+        lda STAT_BUF + 1
         cmp #$31                ; '1'
-        beq :+
+        beq cmd_is_21
         jmp init_failed
-:       jmp use_open_udp
+cmd_is_21:
+        jmp use_open_udp
 
 ; ----------------------------------------------------------------------------
 ; OPEN_UDP_LOCAL: $03 $0A <RPORT_LO/HI> <LPORT_LO/HI> "0.0.0.0\0"
@@ -455,9 +457,9 @@ hdr_ok:
         sec
         sbc #$04
         sta ZP_PKT_END_LO
-        bcs :+
+        bcs pkt_rem_ok
         dec ZP_PKT_END_HI
-:
+pkt_rem_ok:
         ; Increment 2-digit BCD packet counter on row 3, col 8 ($0480)
         sed
         lda ZP_PKT_BCD
@@ -486,45 +488,57 @@ chunk_loop:
         beq hdr_finish
         jsr pkt_read_byte
         cmp #$05
-        bne :+
+        bne not_chunk_ping
         jmp chunk_ping
-:       cmp #$02
-        bne :+
+not_chunk_ping:
+        cmp #$02
+        bne not_chunk_sid
         jmp chunk_sid
-:       cmp #$01
-        bne :+
+not_chunk_sid:
+        cmp #$01
+        bne not_chunk_mem
         jmp chunk_mem
-:       cmp #$04
-        bne :+
+not_chunk_mem:
+        cmp #$04
+        bne not_chunk_flip
         jmp chunk_flip
-:       cmp #$03
-        bne :+
+not_chunk_flip:
+        cmp #$03
+        bne not_chunk_raster
         jmp chunk_raster
-:       cmp #$06
-        bne :+
+not_chunk_raster:
+        cmp #$06
+        bne not_chunk_sprites
         jmp chunk_sprites
-:       cmp #$07
-        bne :+
+not_chunk_sprites:
+        cmp #$07
+        bne not_chunk_rle
         jmp chunk_rle
-:       cmp #$08
-        bne :+
+not_chunk_rle:
+        cmp #$08
+        bne not_chunk_digi
         jmp chunk_digi
-:       cmp #$09
-        bne :+
+not_chunk_digi:
+        cmp #$09
+        bne not_chunk_sparse
         jmp chunk_sparse
-:       cmp #$0A
-        bne :+
+not_chunk_sparse:
+        cmp #$0A
+        bne not_chunk_nibble
         jmp chunk_nibble
-:       cmp #$0B
-        bne :+
+not_chunk_nibble:
+        cmp #$0B
+        bne not_chunk_xor_rle
         jmp chunk_xor_rle
-:       cmp #$0C
-        bne :+
+not_chunk_xor_rle:
+        cmp #$0C
+        bne not_chunk_ack
         jmp chunk_ack
-:       cmp #$0D
-        bne :+
+not_chunk_ack:
+        cmp #$0D
+        bne not_chunk_reu
         jmp chunk_reu_play
-:
+not_chunk_reu:
 read_finish:
         jsr uci_drain_and_ack
         jsr status_is_ok
@@ -541,11 +555,12 @@ main_got_ok:
         jsr display_status_row4
 read_check_ack:
         lda ZP_ACK_PEND
-        beq :+
+        beq read_no_ack
         lda #$00
         sta ZP_ACK_PEND
         jsr send_ack
-:       jmp main_loop
+read_no_ack:
+        jmp main_loop
 
 ; Read next byte straight from UCI $DF1E (handles Data More blocks).
 ; Returns byte in A with C=0, or C=1 if stream ended. Clobbers nothing else.
@@ -581,20 +596,22 @@ uci_raw_eof:
 ; Note: DEC clobbers N/Z flags; callers testing A must use CMP or TAX/TAY.
 pkt_read_byte:
         lda ZP_PKT_END_LO
-        bne :+
+        bne pkt_dec_end_lo
         dec ZP_PKT_END_HI
-:       dec ZP_PKT_END_LO
+pkt_dec_end_lo:
+        dec ZP_PKT_END_LO
         lda UCI_CTRL
         bpl pkt_read_slow
         lda UCI_RESP
         rts
 pkt_read_slow:
         jsr uci_raw_byte
-        bcc :+
+        bcc pkt_read_ok
         lda #$00
         sta ZP_PKT_END_LO
         sta ZP_PKT_END_HI
-:       rts
+pkt_read_ok:
+        rts
 
 .include "chunks.inc"
 .include "reu.inc"

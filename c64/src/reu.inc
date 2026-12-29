@@ -45,16 +45,18 @@ reu_cmd_start:
         bne reu_bad_tramp
         lda RESP_BUF + 4
         cmp #$01
-        beq :+
+        beq reu_hdr_ok
 reu_bad_tramp:
         jmp reu_hdr_bad
-:       ; Load movie metadata
+reu_hdr_ok:
+        ; Load movie metadata
         lda RESP_BUF + 5
         sta ZP_REU_MODE
         lda RESP_BUF + 6
-        bne :+
+        bne reu_vpf_ok
         lda #$02                ; default 30 fps if 0
-:       sta ZP_REU_VPF
+reu_vpf_ok:
+        sta ZP_REU_VPF
         lda RESP_BUF + 7
         sta ZP_REU_AUD_LEN
         lda RESP_BUF + 8
@@ -172,13 +174,15 @@ reu_clr_col:
 ; Transfers 250 B chunks via REU DMA so nmi_digi fires buzz-free between chunks!
 reu_play_tick:
         lda ZP_FRAME_READY      ; never overwrite hidden bank while flip is pending
-        beq :+
+        beq reu_tick_check_vb
         rts
-:       lda ZP_VBLANK_CNT
+reu_tick_check_vb:
+        lda ZP_VBLANK_CNT
         cmp ZP_REU_VPF
-        bcs :+
+        bcs reu_tick_go
         rts
-:       lda #$00
+reu_tick_go:
+        lda #$00
         sta ZP_VBLANK_CNT
 
         ; 0. Push frame audio FIRST (before video DMA) so digi ring stays full
@@ -289,11 +293,13 @@ reu_skip_koala:
         lda #$08
         sta ZP_FLIP_D018
         lda ZP_REU_MODE
-        bne :+
+        bne reu_mode_hires
         lda #$18                ; Koala multicolor
-        bne :++
-:       lda #$08                ; Hires
-:       sta ZP_FLIP_D016
+        bne reu_store_d016
+reu_mode_hires:
+        lda #$08                ; Hires
+reu_store_d016:
+        sta ZP_FLIP_D016
         lda #$3B                ; bitmap mode on, RST8=0
         sta ZP_FLIP_D011
         lda #$01
@@ -305,15 +311,17 @@ reu_skip_koala:
 
         ; 5. Advance frame counter & REU pointer (+$2800 = 10240 B)
         inc ZP_REU_CUR_L
-        bne :+
+        bne reu_cur_no_carry
         inc ZP_REU_CUR_H
-:       lda ZP_REU_FRAME_M
+reu_cur_no_carry:
+        lda ZP_REU_FRAME_M
         clc
         adc #$28
         sta ZP_REU_FRAME_M
-        bcc :+
+        bcc reu_frame_no_carry
         inc ZP_REU_FRAME_H
-:       lda ZP_REU_CUR_H
+reu_frame_no_carry:
+        lda ZP_REU_CUR_H
         cmp ZP_REU_FRAMES_H
         bne reu_tick_done
         lda ZP_REU_CUR_L
@@ -340,9 +348,10 @@ reu_tick_done:
 ; into the $C900-$CCFF ring buffer. Called BEFORE video DMA so digi never underruns.
 reu_push_audio:
         lda ZP_REU_AUD_LEN
-        bne :+
+        bne reu_aud_go
         rts
-:       lda ZP_REU_FRAME_L
+reu_aud_go:
+        lda ZP_REU_FRAME_L
         clc
         adc #$13
         sta REU_ADR_L
@@ -379,15 +388,17 @@ reu_aud_copy:
         lda ZP_DIGI_TMP_HI
         adc #$00
         cmp #DIGI_RING_END
-        bne :+
+        bne reu_aud_nowrap
         lda #DIGI_RING_START
-:       sta ZP_SRC_HI
+reu_aud_nowrap:
+        sta ZP_SRC_HI
         cmp ZP_DIGI_TAIL_HI
-        bne :+
+        bne reu_aud_has_room
         lda ZP_SRC_LO
         cmp ZP_DIGI_TAIL_LO
         beq reu_aud_publish
-:       lda RESP_BUF,x
+reu_aud_has_room:
+        lda RESP_BUF,x
         ldy #$00
         sta (ZP_DIGI_TMP_LO),y
         lda ZP_SRC_LO
@@ -440,9 +451,10 @@ reu_slice_128:
         sec
         sbc #$80
         sta ZP_RLE_LEN_LO
-        bcs :+
+        bcs reu_slice_cont
         dec ZP_RLE_LEN_HI
-:       jmp reu_slice_loop
+reu_slice_cont:
+        jmp reu_slice_loop
 reu_slice_done:
         rts
 

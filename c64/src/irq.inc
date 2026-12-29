@@ -35,9 +35,9 @@ irq_vblank:
         ; 1. Pop 25 bytes from $C000 ring buffer to SID $D400-$D418
         ldy ZP_SID_TAIL         ; 3
         cpy ZP_SID_HEAD         ; 3
-        bne :+                  ; 2 (trampoline: unrolled loop > 127 B)
+        bne irq_sid_pop         ; 2 (trampoline: unrolled loop > 127 B)
         jmp irq_sid_done        ; 3
-:
+irq_sid_pop:
         .repeat 25, r
         lda SID_RING_BUF,y      ; 4 (page-aligned, never crosses)
         sta $D400 + r           ; 4
@@ -182,9 +182,10 @@ irq_spr_has_mux:
         lda SPR_FRONT + 1,x     ; sprite[8].y
         sec
         sbc #$03                ; wake 3 scanlines early (badline headroom)
-        bcs :+
+        bcs irq_mux_init_ok
         lda #$00
-:       sta ZP_MUX_LINE
+irq_mux_init_ok:
+        sta ZP_MUX_LINE
 
         ; 6. Prime RASTER_LIST state and schedule earliest event
 irq_arm_raster_state:
@@ -296,9 +297,10 @@ irq_r_mux_loop:
         lda SPR_FRONT + 1,x     ; sprite.y
         sec
         sbc #$03
-        bcs :+
+        bcs irq_r_mux_ok
         lda #$00
-:       cmp ZP_CUR_LINE
+irq_r_mux_ok:
+        cmp ZP_CUR_LINE
         beq irq_r_do_mux
         bcs irq_r_mux_store     ; wake line > current line
 irq_r_do_mux:
@@ -347,9 +349,10 @@ schedule_next_irq:
         bcs sched_check_mux
         sec
         sbc #$01
-        bcs :+
+        bcs sched_split_ok
         lda #$00
-:       cmp ZP_MUX_LINE
+sched_split_ok:
+        cmp ZP_MUX_LINE
         bcc sched_use_split
         beq sched_use_split
 sched_check_mux:

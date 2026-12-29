@@ -68,16 +68,19 @@ mem_copy:
 mem_store:
         sta (ZP_DST_LO),y
         inc ZP_DST_LO
-        bne :+
+        bne mem_dst_no_carry
         inc ZP_DST_HI
-:       lda ZP_RLE_LEN_LO
-        bne :+
+mem_dst_no_carry:
+        lda ZP_RLE_LEN_LO
+        bne mem_len_dec_lo
         dec ZP_RLE_LEN_HI
-:       dec ZP_RLE_LEN_LO
+mem_len_dec_lo:
+        dec ZP_RLE_LEN_LO
         lda ZP_PKT_END_LO
-        bne :+
+        bne mem_pkt_dec_lo
         dec ZP_PKT_END_HI
-:       dec ZP_PKT_END_LO
+mem_pkt_dec_lo:
+        dec ZP_PKT_END_LO
         jmp mem_copy
 mem_slow:
         jsr uci_raw_byte
@@ -116,9 +119,10 @@ rle_lit_loop:
         ldy #$00
         sta (ZP_DST_LO),y
         inc ZP_DST_LO
-        bne :+
+        bne rle_lit_no_carry
         inc ZP_DST_HI
-:       dec ZP_TMP
+rle_lit_no_carry:
+        dec ZP_TMP
         bne rle_lit_loop
         jmp rle_loop
 rle_run:
@@ -134,9 +138,10 @@ rle_run:
 rle_run_loop:
         sta (ZP_DST_LO),y
         inc ZP_DST_LO
-        bne :+
+        bne rle_run_no_carry
         inc ZP_DST_HI
-:       dec ZP_TMP
+rle_run_no_carry:
+        dec ZP_TMP
         bne rle_run_loop
         jmp rle_loop
 rle_done:
@@ -147,9 +152,10 @@ rle_abort:
 
 rle_get_byte:
         lda ZP_RLE_LEN_LO
-        bne :+
+        bne rle_dec_len_lo
         dec ZP_RLE_LEN_HI
-:       dec ZP_RLE_LEN_LO
+rle_dec_len_lo:
+        dec ZP_RLE_LEN_LO
         jmp pkt_read_byte
 
 ; Stage FLIP registers; applied atomically in irq_vblank
@@ -218,14 +224,16 @@ raster_abort:
 chunk_sprites:
         jsr pkt_read_byte       ; count
         cmp #$31                ; max 48 entries (1 + 48*5 = 241 <= 256)
-        bcc :+
+        bcc spr_count_ok
         jmp sprites_abort
-:       sta ZP_TMP
+spr_count_ok:
+        sta ZP_TMP
         sta SPR_BACK
         tax                     ; refresh Z from count (CMP #$31 clobbered Z)
-        bne :+
+        bne spr_has_entries
         jmp sprites_done        ; count == 0 disables all sprites on next vblank
-:       ldx #$01
+spr_has_entries:
+        ldx #$01
 sprites_copy:
         FAST_READ_TO SPR_BACK
         FAST_READ_TO SPR_BACK
@@ -251,9 +259,9 @@ chunk_digi:
         jsr pkt_read_byte       ; count (0..250)
         sta ZP_TMP
         tax                     ; refresh Z from count
-        bne :+
+        bne digi_has_data
         jmp digi_stop
-:
+digi_has_data:
 
         ; Initialize staging pointer from current HEAD
         lda ZP_DIGI_HEAD_LO
@@ -271,9 +279,10 @@ digi_copy_loop:
         lda ZP_DIGI_TMP_HI
         adc #$00
         cmp #DIGI_RING_END
-        bne :+
+        bne digi_head_nowrap
         lda #DIGI_RING_START
-:       sta ZP_SRC_HI
+digi_head_nowrap:
+        sta ZP_SRC_HI
         ; Drop byte if ring is full (next == TAIL)
         cmp ZP_DIGI_TAIL_HI
         bne digi_has_room
@@ -396,14 +405,15 @@ nmi_digi_have:
         lda (ZP_DIGI_TAIL_LO),y ; 5
         sta ZP_DIGI_CUR         ; 3
         inc ZP_DIGI_TAIL_LO     ; 5
-        bne :+                  ; 3
+        bne nmi_digi_nowrap     ; 3
         inc ZP_DIGI_TAIL_HI     ; 5
         lda ZP_DIGI_TAIL_HI     ; 3
         cmp #DIGI_RING_END      ; 2 - wrap $CD00 -> $C900
-        bne :+                  ; 3
+        bne nmi_digi_nowrap     ; 3
         lda #DIGI_RING_START    ; 2
         sta ZP_DIGI_TAIL_HI     ; 3
-:       lda ZP_DIGI_CUR         ; 3
+nmi_digi_nowrap:
+        lda ZP_DIGI_CUR         ; 3
         lsr                     ; 2
         lsr                     ; 2
         lsr                     ; 2
@@ -459,15 +469,17 @@ nibble_loop:
         ldy #$00
         sta (ZP_DST_LO),y       ; hi nibble -> addr
         inc ZP_DST_LO
-        bne :+
+        bne nib_hi_no_carry
         inc ZP_DST_HI
-:       pla
+nib_hi_no_carry:
+        pla
         and #$0F
         sta (ZP_DST_LO),y       ; lo nibble -> addr + 1
         inc ZP_DST_LO
-        bne :+
+        bne nib_lo_no_carry
         inc ZP_DST_HI
-:       dec ZP_TMP
+nib_lo_no_carry:
+        dec ZP_TMP
         bne nibble_loop
 nibble_done:
         dec ZP_CHUNKS
@@ -506,9 +518,10 @@ xrle_lit_loop:
         sta (ZP_DST_LO),y
 xrle_lit_adv:
         inc ZP_DST_LO
-        bne :+
+        bne xrle_lit_no_carry
         inc ZP_DST_HI
-:       dec ZP_TMP
+xrle_lit_no_carry:
+        dec ZP_TMP
         bne xrle_lit_loop
         jmp xrle_loop
 xrle_run:
@@ -529,9 +542,10 @@ xrle_run_loop:
         eor ZP_SRC_LO
         sta (ZP_DST_LO),y
         inc ZP_DST_LO
-        bne :+
+        bne xrle_run_no_carry
         inc ZP_DST_HI
-:       dec ZP_TMP
+xrle_run_no_carry:
+        dec ZP_TMP
         bne xrle_run_loop
         jmp xrle_loop
 xrle_skip_run:
