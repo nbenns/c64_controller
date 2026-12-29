@@ -5,9 +5,10 @@ Captures live video (V4L2 /dev/video0 via ffmpeg) and live mic audio (PipeWire/P
 or ALSA via ffmpeg) and streams them simultaneously over UDP to c64/engine.prg:
 
   Video modes (--mode):
+    shade    - 80x50 4-level-per-quadrant shaded grayscale (256-char charset at $3800, 1 pkt/frame!)
     quarter  - 80x50 2x2-subpixel tinted live video (16-char charset at $3800, ~10-15 fps)
     color    - 40x25 full 16-color live blocks ($A0 + Color RAM deltas, ~10-15 fps)
-    hires    - 320x200 1-bit Bayer-dithered live bitmap (Bank 1 $6000 deltas, ~3-6 fps)
+    hires    - 320x200 1-bit live bitmap (Bank 1 $6000 deltas + MEM_XOR_RLE)
 
   Audio (DIGI_PCM 0x08):
     Real 4-bit packed PCM played via CIA2 Timer A NMI writing $D418 with 8580/6581 digi-boost
@@ -98,6 +99,87 @@ def build_quarter_charset() -> bytes:
     return bytes(out)
 
 
+# 4x4 seamless dither nibbles for 4 shade levels (0=0%, 1=25%, 2=50%, 3=100%)
+SHADE_QUAD_PATTERNS = (
+    (0x0, 0x0, 0x0, 0x0),
+    (0x8, 0x0, 0x2, 0x0),
+    (0xA, 0x5, 0xA, 0x5),
+    (0xF, 0xF, 0xF, 0xF),
+)
+
+
+def build_shade_charset() -> bytes:
+    """Build 256-char (2048 B) 4-level-per-quadrant shaded grayscale charset.
+
+    char_code = (q0 << 6) | (q1 << 4) | (q2 << 2) | q3, where each quadrant (4x4 pixels)
+    independently holds one of 4 seamless ordered-dither brightness levels (4^4 = 256!).
+    Effective resolution: 80x50 with 4 shades of gray at 1000 B/frame (1 single UDP pkt!).
+    """
+    out = bytearray(256 * 8)
+    for ch in range(256):
+        p0 = SHADE_QUAD_PATTERNS[(ch >> 6) & 3]
+        p1 = SHADE_QUAD_PATTERNS[(ch >> 4) & 3]
+        p2 = SHADE_QUAD_PATTERNS[(ch >> 2) & 3]
+        p3 = SHADE_QUAD_PATTERNS[ch & 3]
+        base = ch * 8
+        for r in range(4):
+            out[base + r] = (p0[r] << 4) | p1[r]
+            out[base + 4 + r] = (p2[r] << 4) | p3[r]
+    return bytes(out)
+
+
+def encode_shade_frame(
+    gray_80x50: bytes,
+    prev_codes: bytes | None = None,
+    deadband: int = 12,
+) -> bytes:
+    """Encode 80x50 grayscale -> 1000 shaded char codes (O(1) lookup, with hysteresis)."""
+    if len(gray_80x50) != 80 * 50:
+        raise ValueError(f"Expected 4000 bytes (80x50), got {len(gray_80x50)}")
+    # Contrast stretch gently so dim webcam scenes use all 4 shades cleanly
+    lo = min(gray_80x50[::4])
+    hi = max(gray_80x50[::4])
+    span = max(32, hi - lo)
+    use_prev = prev_codes is not None and len(prev_codes) == 1000 and deadband > 0
+    out = bytearray(1000)
+    # Boundaries between levels 0/1/2/3 in 0..255 normalized range
+    b1, b2, b3 = 52, 118, 188
+
+    def quant(val: int, old_q: int | None) -> int:
+        v = int((val - lo) * 255 / span)
+        if v < 0:
+            v = 0
+        elif v > 255:
+            v = 255
+        if old_q is not None:
+            # Stay at previous shade unless decisively past boundary
+            lo_edge = (-1 if old_q == 0 else (b1 if old_q == 1 else (b2 if old_q == 2 else b3))) - deadband
+            hi_edge = (b1 if old_q == 0 else (b2 if old_q == 1 else (b3 if old_q == 2 else 256))) + deadband
+            if lo_edge <= v <= hi_edge:
+                return old_q
+        if v < b1:
+            return 0
+        if v < b2:
+            return 1
+        if v < b3:
+            return 2
+        return 3
+
+    for cy in range(25):
+        r0 = (cy * 2) * 80
+        r1 = r0 + 80
+        row_out = cy * 40
+        for cx in range(40):
+            x = cx * 2
+            prev = prev_codes[row_out + cx] if use_prev else None
+            q0 = quant(gray_80x50[r0 + x], ((prev >> 6) & 3) if prev is not None else None)
+            q1 = quant(gray_80x50[r0 + x + 1], ((prev >> 4) & 3) if prev is not None else None)
+            q2 = quant(gray_80x50[r1 + x], ((prev >> 2) & 3) if prev is not None else None)
+            q3 = quant(gray_80x50[r1 + x + 1], (prev & 3) if prev is not None else None)
+            out[row_out + cx] = (q0 << 6) | (q1 << 4) | (q2 << 2) | q3
+    return bytes(out)
+
+
 def encode_quarter_frame(
     gray_80x50: bytes,
     threshold: int = -1,
@@ -184,6 +266,7 @@ def encode_hires_frame(
     threshold: int = -1,
     thresh_state: list[float] | None = None,
     deadband: int = 12,
+    interlace_parity: int | None = None,
 ) -> bytes:
     """Encode 320x200 grayscale bytes -> 8000-byte C64 hires bitmap.
 
@@ -191,6 +274,8 @@ def encode_hires_frame(
       clean  - adaptive threshold + hysteresis (crisp silhouettes, 5-10x smaller than dither)
       wide   - 160x100 doubled 2x2 pixels (4x fewer transitions, sharp retro CRT look)
       dither - 4x4 Bayer ordered dither (full shading, higher bandwidth)
+    If interlace_parity is 0 or 1, only updates rows where (py & 1) == interlace_parity
+    (keeping the other scanlines from prev_bitmap -> ~2x fewer delta bytes per frame!).
     """
     if len(gray_320x200) != 320 * 200:
         raise ValueError(f"Expected 64000 bytes (320x200), got {len(gray_320x200)}")
@@ -235,6 +320,9 @@ def encode_hires_frame(
                         diff_bits += (byte ^ prev_b).bit_count() * 2
             elif style == "clean":
                 for py in range(8):
+                    if use_prev and interlace_parity is not None and (py & 1) != interlace_parity:
+                        out[base + py] = prev_bitmap[base + py]
+                        continue
                     y = cy * 8 + py
                     row_off = y * 320 + x0
                     prev_b = prev_bitmap[base + py] if use_prev else 0
@@ -250,6 +338,9 @@ def encode_hires_frame(
                         diff_bits += (byte ^ prev_b).bit_count()
             else:  # dither
                 for py in range(8):
+                    if use_prev and interlace_parity is not None and (py & 1) != interlace_parity:
+                        out[base + py] = prev_bitmap[base + py]
+                        continue
                     y = cy * 8 + py
                     row_off = y * 320 + x0
                     bayer_row = BAYER_4X4[y & 3]
@@ -554,10 +645,29 @@ def build_delta_packets(
 
 
 def build_video_init_packets(mode: str, tint_color: int, seq: int) -> tuple[list[bytes], int]:
-    """Build setup packets for quarter / color / hires mode."""
+    """Build setup packets for shade / quarter / color / hires mode."""
     pkts: list[bytes] = []
     tint = tint_color & 0x0F
-    if mode == "quarter":
+    if mode == "shade":
+        charset = build_shade_charset()  # 2048 B -> 2 packets at 1400 B MTU
+        pkts.append(build_packet(seq, [
+            chunk_raster_list([]),
+            chunk_sprite_list([]),
+            chunk_mem_write(QUARTER_CHR_ADDR, charset[:1024]),
+        ]))
+        seq = (seq + 1) & 0xFF
+        pkts.append(build_packet(seq, [
+            chunk_mem_write(QUARTER_CHR_ADDR + 1024, charset[1024:]),
+        ]))
+        seq = (seq + 1) & 0xFF
+        pkts.append(build_packet(seq, [
+            chunk_mem_rle(COLOR_RAM_ADDR, bytes([tint]) * 1000),
+            chunk_mem_rle(QUARTER_SCR_ADDR, b"\x00" * 1000),
+            chunk_mem_write(0xD021, b"\x00"),
+            chunk_flip(0, QUARTER_D018, d016=0x08, d011=0x1B),
+        ]))
+        seq = (seq + 1) & 0xFF
+    elif mode == "quarter":
         pkts.append(build_packet(seq, [
             chunk_raster_list([]),
             chunk_sprite_list([]),
@@ -612,7 +722,7 @@ def build_cleanup_packet(seq: int) -> bytes:
 
 def generate_test_video(mode: str, frame: int) -> bytes:
     """Synthetic bouncing ball + waving gradient so testing works without a camera."""
-    if mode == "quarter":
+    if mode in ("quarter", "shade"):
         w, h = 80, 50
         bx = 40 + 28 * math.sin(frame * 0.17)
         by = 25 + 17 * math.cos(frame * 0.13)
@@ -671,7 +781,7 @@ def generate_test_tone_u8(num_samples: int, sample_rate: int, phase_state: list[
 
 
 def _start_ffmpeg_video(device: str, mode: str, fps: int, mirror: bool) -> subprocess.Popen:
-    w, h, pix = (80, 50, "gray") if mode == "quarter" else (40, 25, "rgb24") if mode == "color" else (320, 200, "gray")
+    w, h, pix = (80, 50, "gray") if mode in ("quarter", "shade") else (40, 25, "rgb24") if mode == "color" else (320, 200, "gray")
     vf = f"scale={w}:{h},fps={fps}"
     if mirror:
         vf = f"hflip,{vf}"
@@ -739,15 +849,28 @@ def run_self_tests() -> None:
     assert charset[15 * 8 : 16 * 8] == bytes([0xFF] * 8)
     assert charset[1 * 8 : 2 * 8] == bytes([0xF0, 0xF0, 0xF0, 0xF0, 0, 0, 0, 0])
 
-    # Test all 3 video modes end-to-end with delta reconstruction
-    for mode, base_addr in (("quarter", QUARTER_SCR_ADDR), ("color", COLOR_RAM_ADDR), ("hires", HIRES_BMP_ADDR)):
+    # Test all 4 video modes end-to-end with delta reconstruction
+    shade_cs = build_shade_charset()
+    assert len(shade_cs) == 2048 and shade_cs[0:8] == bytes(8) and shade_cs[255 * 8 : 256 * 8] == bytes([0xFF] * 8)
+
+    for mode, base_addr in (
+        ("shade", QUARTER_SCR_ADDR),
+        ("quarter", QUARTER_SCR_ADDR),
+        ("color", COLOR_RAM_ADDR),
+        ("hires", HIRES_BMP_ADDR),
+    ):
         init_pkts, seq = build_video_init_packets(mode, tint_color=13, seq=0)
         for p in init_pkts:
             assert len(p) <= MAX_UCI_PACKET_BYTES
 
         raw0 = generate_test_video(mode, 0)
         raw1 = generate_test_video(mode, 1)
-        enc_fn = encode_quarter_frame if mode == "quarter" else encode_color_frame if mode == "color" else encode_hires_frame
+        enc_fn = (
+            encode_shade_frame if mode == "shade"
+            else encode_quarter_frame if mode == "quarter"
+            else encode_color_frame if mode == "color"
+            else encode_hires_frame
+        )
         f0 = enc_fn(raw0)
         f1 = enc_fn(raw1)
 
@@ -831,6 +954,13 @@ def run_self_tests() -> None:
         assert bytes(vram[HIRES_BMP_ADDR : HIRES_BMP_ADDR + 8000]) == h1
         print(f"[av-test]   hires[{st:6s}]: delta_f1={sum(len(c) for c in xc):4d}B "
               f"(xor={xcnt} cell={ccnt})")
+    # Verify interlaced hires leaves odd rows unchanged on even parity frame
+    hi0 = encode_hires_frame(h_raw0, style="clean")
+    hi1 = encode_hires_frame(h_raw1, hi0, style="clean", interlace_parity=0)
+    for cell in range(1000):
+        for py in (1, 3, 5, 7):
+            assert hi1[cell * 8 + py] == hi0[cell * 8 + py], "interlace modified odd scanline on even parity"
+    print("[av-test]   hires[interlace]: even/odd row preservation PASSED")
 
     # Verify sparse delta wins over span encoding when only a few scattered bytes change
     base_buf = bytes(1000)
@@ -858,12 +988,14 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=6400, help="Target UDP port on C64")
     parser.add_argument("--source-port", type=int, default=6400, help="Local UDP source port (6400)")
     parser.add_argument("--ntsc", action="store_true", help="NTSC timing (3576 Hz digi); default PAL (3445 Hz)")
-    parser.add_argument("--mode", choices=["quarter", "color", "hires"], default="quarter",
-                        help="Video mode (default: quarter 80x50)")
+    parser.add_argument("--mode", choices=["shade", "quarter", "color", "hires"], default="shade",
+                        help="Video mode (default: shade 80x50 4-level grayscale)")
     parser.add_argument("--hires-style", choices=["clean", "wide", "dither"], default="clean",
                         help="Hires encoding style: clean (fast crisp), wide (160x100 2x2), dither (Bayer)")
     parser.add_argument("--no-xor", action="store_true",
                         help="Use stateless cell-aligned updates in hires mode (immune to XOR ghosting)")
+    parser.add_argument("--interlace", action="store_true",
+                        help="Alternate even/odd scanlines in hires mode (~2x smaller deltas)")
     parser.add_argument("--pkt-delay-us", type=int, default=85,
                         help="Per-byte pacing delay in microseconds (default: 85; raise if artifacts appear)")
     parser.add_argument("--color", type=int, default=1, help="Tint color for quarter/hires (default: 1 white, 13 green)")
@@ -889,10 +1021,10 @@ def main() -> None:
         sys.exit(1)
 
     sample_rate = DIGI_RATE_NTSC if args.ntsc else DIGI_RATE_PAL
-    target_fps = args.fps if args.fps > 0 else (15 if args.mode in ("quarter", "color") else 6)
+    target_fps = args.fps if args.fps > 0 else (15 if args.mode in ("shade", "quarter", "color") else 6)
     video_dt = 1.0 / target_fps
-    base_addr = QUARTER_SCR_ADDR if args.mode == "quarter" else COLOR_RAM_ADDR if args.mode == "color" else HIRES_BMP_ADDR
-    max_vid_bytes = 950 if args.mode in ("quarter", "color") else 1400
+    base_addr = QUARTER_SCR_ADDR if args.mode in ("shade", "quarter") else COLOR_RAM_ADDR if args.mode == "color" else HIRES_BMP_ADDR
+    max_vid_bytes = 1200 if args.mode in ("shade", "quarter", "color") else 1400
     thresh_state = [-1.0]
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -913,7 +1045,7 @@ def main() -> None:
 
     # Start capture pipelines
     if not args.test_pattern:
-        v_bytes = 80 * 50 if args.mode == "quarter" else 40 * 25 * 3 if args.mode == "color" else 320 * 200
+        v_bytes = 80 * 50 if args.mode in ("shade", "quarter") else 40 * 25 * 3 if args.mode == "color" else 320 * 200
         vid_proc = _start_ffmpeg_video(args.device, args.mode, target_fps, mirror=not args.no_mirror)
         threading.Thread(target=_reader_thread, args=(vid_proc, v_bytes, vid_q, stop_evt, True), daemon=True).start()
 
@@ -1005,7 +1137,12 @@ def main() -> None:
                     except queue.Empty:
                         pass
                 if raw_v is not None:
-                    if args.mode == "quarter":
+                    if args.mode == "shade":
+                        encoded = encode_shade_frame(raw_v, prev_encoded)
+                        vid_chunks, prev_encoded, sp_cnt, sn_cnt = build_delta_chunks(
+                            base_addr, encoded, prev_encoded, max_bytes=max_vid_bytes
+                        )
+                    elif args.mode == "quarter":
                         encoded = encode_quarter_frame(raw_v, args.threshold, prev_encoded, thresh_state)
                         vid_chunks, prev_encoded, sp_cnt, sn_cnt = build_delta_chunks(
                             base_addr, encoded, prev_encoded, max_bytes=max_vid_bytes, is_nibble=True
@@ -1016,9 +1153,11 @@ def main() -> None:
                             base_addr, encoded, prev_encoded, max_bytes=max_vid_bytes, is_nibble=True
                         )
                     else:
+                        parity = (frame & 1) if (args.interlace and prev_encoded is not None) else None
                         encoded = encode_hires_frame(
                             raw_v, prev_encoded, style=args.hires_style,
-                            threshold=args.threshold, thresh_state=thresh_state
+                            threshold=args.threshold, thresh_state=thresh_state,
+                            interlace_parity=parity,
                         )
                         if prev_encoded is None or args.no_xor:
                             vid_chunks, prev_encoded, sp_cnt, sn_cnt = build_hires_cell_chunks(
