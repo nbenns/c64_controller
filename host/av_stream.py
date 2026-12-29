@@ -47,17 +47,25 @@ def _start_ffmpeg_video(device: str, mode: str, fps: int, mirror: bool) -> subpr
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=w * h * (3 if pix == "rgb24" else 1))
 
 
-def build_audio_filter(sample_rate: int, raw: bool = False) -> str | None:
-    """Real-time anti-aliasing + denoise + noise gate + compression chain for 4-bit C64 digi."""
+def build_audio_filter(
+    sample_rate: int,
+    raw: bool = False,
+    denoise: bool = False,
+    gate_threshold: float = 0.035,
+) -> str | None:
+    """Low-latency anti-aliasing + noise gate + compression chain for 4-bit C64 digi.
+
+    FFT denoise (afftdn) is opt-in via denoise=True because its window adds noticeable latency.
+    """
     if raw:
         return None
     lp_hz = min(2600, int(sample_rate * 0.43))
-    return (
-        f"highpass=f=180,lowpass=f={lp_hz},"
-        "afftdn=nr=18:nf=-30,"
-        "agate=threshold=0.025:ratio=4:attack=5:release=120,"
-        "acompressor=threshold=0.12:ratio=4:attack=5:release=80:makeup=2"
-    )
+    parts = [f"highpass=f=180", f"lowpass=f={lp_hz}"]
+    if denoise:
+        parts.append("afftdn=nr=18:nf=-30")
+    parts.append(f"agate=threshold={gate_threshold:.3f}:ratio=6:attack=3:release=90")
+    parts.append("acompressor=threshold=0.12:ratio=4:attack=5:release=80:makeup=2")
+    return ",".join(parts)
 
 
 def _start_ffmpeg_audio(
@@ -65,29 +73,35 @@ def _start_ffmpeg_audio(
     audio_file: str | None = None,
     audio_device: str = "default",
     raw_audio: bool = False,
+    denoise: bool = False,
+    gate_threshold: float = 0.035,
 ) -> subprocess.Popen:
-    af = build_audio_filter(sample_rate, raw=raw_audio)
+    af = build_audio_filter(sample_rate, raw=raw_audio, denoise=denoise, gate_threshold=gate_threshold)
     af_args = ["-af", af] if af else []
+    low_lat = ["-fflags", "nobuffer", "-flags", "low_delay"]
     if audio_file:
         cmd = [
             "ffmpeg", "-loglevel", "error",
+            *low_lat,
             "-re", "-i", audio_file,
             *af_args,
             "-ac", "1", "-ar", str(sample_rate),
             "-f", "u8", "-",
         ]
-        return subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=512)
+        return subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=0)
 
     # Prefer PulseAudio/PipeWire on Fedora, fall back to ALSA
     for backend in ("pulse", "alsa"):
+        in_opts = ["-fragment_size", "512"] if backend == "pulse" else []
         cmd = [
             "ffmpeg", "-loglevel", "error",
-            "-f", backend, "-i", audio_device,
+            *low_lat,
+            "-f", backend, *in_opts, "-i", audio_device,
             *af_args,
             "-ac", "1", "-ar", str(sample_rate),
             "-f", "u8", "-",
         ]
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=512)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
         time.sleep(0.15)
         if proc.poll() is None:
             return proc
@@ -109,6 +123,12 @@ def _reader_thread(proc: subprocess.Popen, frame_bytes: int, q: queue.Queue, sto
                     q.get_nowait()
                 except queue.Empty:
                     break
+        elif q.full():
+            # Drop oldest chunk so audio never builds multi-second lag
+            try:
+                q.get_nowait()
+            except queue.Empty:
+                pass
         try:
             q.put(data, timeout=0.05)
         except queue.Full:
@@ -245,7 +265,11 @@ def main() -> None:
     parser.add_argument("--audio-device", default="default",
                         help="PulseAudio/PipeWire or ALSA mic source name (default: default)")
     parser.add_argument("--raw-audio", action="store_true",
-                        help="Disable real-time highpass/lowpass/denoise/gate/compressor filter chain")
+                        help="Disable real-time highpass/lowpass/gate/compressor filter chain")
+    parser.add_argument("--denoise", action="store_true",
+                        help="Enable FFT broadband denoise (afftdn); adds slight extra audio latency")
+    parser.add_argument("--gate-threshold", type=float, default=0.035,
+                        help="Noise gate threshold (0.01..0.2, raise to suppress speaker echo; default: 0.035)")
     parser.add_argument("--audio-file", help="Stream audio from a file (mp3/wav/etc.) instead of mic")
     parser.add_argument("--gain", type=float, default=1.4, help="Audio gain multiplier for 4-bit digi (default: 1.4)")
     parser.add_argument("--test-pattern", action="store_true", help="Use synthetic video instead of camera")
@@ -278,7 +302,7 @@ def main() -> None:
     vid_proc: subprocess.Popen | None = None
     aud_proc: subprocess.Popen | None = None
     vid_q: queue.Queue = queue.Queue(maxsize=2)
-    aud_q: queue.Queue = queue.Queue(maxsize=32)
+    aud_q: queue.Queue = queue.Queue(maxsize=4)  # ~200 ms cap so audio never lags seconds behind
 
     # Start capture pipelines
     if not args.test_pattern:
@@ -286,10 +310,13 @@ def main() -> None:
         vid_proc = _start_ffmpeg_video(args.device, args.mode, target_fps, mirror=not args.no_mirror)
         threading.Thread(target=_reader_thread, args=(vid_proc, v_bytes, vid_q, stop_evt, True), daemon=True).start()
 
-    # Audio chunk size: ~100 ms of 4-bit packed samples (~178 B at 3576 Hz -> low overhead)
-    aud_samples_per_pkt = (sample_rate // 10) & ~1
+    # Audio chunk size: ~50 ms of 4-bit packed samples (~75 B at 3000 Hz -> crisp low latency)
+    aud_samples_per_pkt = (sample_rate // 20) & ~1
     if not args.no_audio and not args.test_tone:
-        aud_proc = _start_ffmpeg_audio(sample_rate, args.audio_file, args.audio_device, args.raw_audio)
+        aud_proc = _start_ffmpeg_audio(
+            sample_rate, args.audio_file, args.audio_device,
+            args.raw_audio, args.denoise, args.gate_threshold,
+        )
         threading.Thread(target=_reader_thread, args=(aud_proc, aud_samples_per_pkt, aud_q, stop_evt, False), daemon=True).start()
 
     seq = 0
@@ -343,9 +370,9 @@ def main() -> None:
             else:
                 print("[av] No ACK reply — using paced mode (--pkt-delay-us)")
 
-        # Pre-buffer 2 audio packets (~200 ms) so playback starts smooth, and set CIA2 Timer A rate
+        # Pre-buffer 1 audio packet (~50 ms) for low latency, and set CIA2 Timer A rate
         if not args.no_audio:
-            for pre_i in range(2):
+            for pre_i in range(1):
                 if args.test_tone:
                     raw_a = generate_test_tone_u8(aud_samples_per_pkt, sample_rate, tone_state)
                 else:
