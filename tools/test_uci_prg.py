@@ -297,6 +297,8 @@ class UCIModel:
         self.cmd = bytearray()
         self.data_queue = bytearray()
         self.status_queue = bytearray()
+        self.more_data = bytearray()
+        self.pending_status = b""
         self.handle = 0x20
         self.socket_open = False
         self.remote_host = None
@@ -319,9 +321,22 @@ class UCIModel:
             self.error = 0
         if val & 0x04:  # ABORT
             self.state = 0
-            self.cmd.clear(); self.data_queue.clear(); self.status_queue.clear()
+            self.cmd.clear(); self.data_queue.clear(); self.status_queue.clear(); self.more_data.clear()
         if val & 0x02:  # DATA_ACC
-            if self.state in (2, 3):
+            if self.state == 3:
+                # Advance to next 896-byte UCI block (Data More -> Data Last)
+                nxt = self.more_data[:896]
+                del self.more_data[:896]
+                self.data_queue = bytearray(nxt)
+                if self.more_data:
+                    self.status_queue = bytearray(b"")
+                    self.state = 3
+                else:
+                    self.status_queue = bytearray(self.pending_status + b"\x00")
+                    self.state = 2
+                if self.cmd_irq_en:
+                    self.irq_asserted = True
+            elif self.state == 2:
                 self.data_queue.clear(); self.status_queue.clear()
                 self.state = 0
                 self.cmd_irq_en = False
@@ -335,9 +350,18 @@ class UCIModel:
             self.cmd.clear()
 
     def _reply(self, data=b"", status=b"00,OK"):
-        self.data_queue = bytearray(data)
-        self.status_queue = bytearray(status + b"\x00")
-        self.state = 2  # Data Last
+        # Model Ultimate II+ 896-byte per-block Data More splitting
+        if len(data) > 896:
+            self.data_queue = bytearray(data[:896])
+            self.more_data = bytearray(data[896:])
+            self.pending_status = status
+            self.status_queue = bytearray()
+            self.state = 3  # Data More
+        else:
+            self.data_queue = bytearray(data)
+            self.more_data.clear()
+            self.status_queue = bytearray(status + b"\x00")
+            self.state = 2  # Data Last
         if self.cmd_irq_en:
             self.irq_asserted = True
 
@@ -864,19 +888,19 @@ def main():
     assert cpu.mem[0xC800] == 0 and cpu.mem[0xD015] == 0 and io.vic.get("d012") == 0xFA
     print("[uci-test] SPRITE_LIST 12-sprite mux, dynamic ptrs, coalescing, flags & clear: PASSED")
 
-    # Verify 508-byte READ_SOCKET ($01FC), >256 B MEM_WRITE crossing $C3FF->$C400,
-    # and MEM_RLE (0x07) decompressing runs + literals >256 B into Bank 1/2 bitmap RAM.
-    assert any(c == "031020fc01" for c in uci.commands), f"READ_SOCKET did not request 508 B ($01FC): {uci.commands[-5:]}"
-    big_raw = bytes([(i * 37 + 13) & 0xFF for i in range(480)])
+    # Verify 1400-byte READ_SOCKET ($0578), zero-copy multi-block Data More (896 B split),
+    # 480 B MEM_WRITE, and MEM_RLE (0x07) into Bank 1/2 bitmap RAM.
+    assert any(c == "0310207805" for c in uci.commands), f"READ_SOCKET did not request 1400 B ($0578): {uci.commands[-5:]}"
+    big_raw = bytes([(i * 37 + 13) & 0xFF for i in range(1350)])
     big_pkt = build_packet(50, [chunk_mem_write(0x6000, big_raw), chunk_ping(9)])
-    assert 256 < len(big_pkt) <= 508
+    assert 896 < len(big_pkt) <= 1400
     io.uci.incoming.append(big_pkt)
-    for _ in range(400000):
+    for _ in range(800000):
         cpu.step()
         if io.border == 9 and uci.state == 0:
             break
-    assert io.border == 9, "trailing PING after >256 B MEM_WRITE did not execute"
-    assert bytes(cpu.mem[0x6000 : 0x6000 + len(big_raw)]) == big_raw, "480 B MEM_WRITE crossing $C3FF->$C400 corrupted data"
+    assert io.border == 9, "trailing PING after 1350 B Data More MEM_WRITE did not execute"
+    assert bytes(cpu.mem[0x6000 : 0x6000 + len(big_raw)]) == big_raw, "1350 B Data More MEM_WRITE corrupted data"
 
     rle_payload = b"\xAA" * 129 + b"\x01\x02\x03\x04\x05" + b"\x00" * 250 + b"\x55\x77\x99" + b"\xFF" * 10
     rle_pkt = build_packet(51, [chunk_mem_rle(0xA000, rle_payload), chunk_ping(6)])
@@ -888,7 +912,7 @@ def main():
             break
     assert io.border == 6, "trailing PING after MEM_RLE did not execute"
     assert bytes(cpu.mem[0xA000 : 0xA000 + len(rle_payload)]) == rle_payload, "MEM_RLE decompression mismatch at $A000"
-    print("[uci-test] 508 B packet cursor, 480 B MEM_WRITE & MEM_RLE ($6000/$A000): PASSED")
+    print("[uci-test] 1400 B Data More zero-copy MEM_WRITE (1350 B) & MEM_RLE ($6000/$A000): PASSED")
 
     # Verify DIGI_PCM (0x08): digi-boost setup, CIA2 Timer A NMI hi->lo nibble playback,
     # $CD00->$C900 wrap-around, and clean stop on count=0.

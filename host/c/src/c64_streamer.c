@@ -252,7 +252,7 @@ int c64_packet_add_mem_sparse(uint8_t *buf, size_t max_len, uint8_t count, const
     size_t required;
     uint8_t k;
 
-    if (count > 167) return -1;
+    if (count > 250) return -1;
     if (!entries && count > 0) return -1;
     if (packet_end_offset(buf, max_len, &offset) != 0) return -1;
     required = 2 + ((size_t)count * 3);

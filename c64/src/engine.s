@@ -481,9 +481,9 @@ main_poll_now:
         sta CMD_BUF + 1
         lda ZP_SOCK
         sta CMD_BUF + 2
-        lda #$FC                ; LEN_LSB = 508 ($01FC)
+        lda #$78                ; LEN_LSB = 1400 ($0578, below Ethernet MTU)
         sta CMD_BUF + 3
-        lda #$01                ; LEN_MSB = 1
+        lda #$05                ; LEN_MSB = 5
         sta CMD_BUF + 4
         ; Zero-copy READ_SOCKET: stream header & chunks straight from UCI $DF1E
         jsr uci_send_and_wait
@@ -616,9 +616,15 @@ uci_raw_nodata:
         and #$30
         cmp #$30                ; Data More?
         bne uci_raw_eof
+        ; Drain block status strictly while STAT_AV is set, preserving X/Y
+        txa
+        pha
+        jsr uci_drain_stat_only
         lda #$02                ; DATA_ACC -> next block
         sta UCI_CTRL
         jsr uci_wait_block
+        pla
+        tax
         lda UCI_CTRL
         bpl uci_raw_eof
         lda UCI_RESP
@@ -1270,6 +1276,21 @@ uci_discard_data:
         lda UCI_RESP
         jmp uci_discard_data
 uci_discard_done:
+        jsr uci_drain_stat_only
+        lda UCI_CTRL
+        and #$30
+        cmp #$30                ; Data More?
+        bne uci_drain_final
+        lda #$02                ; DATA_ACC
+        sta UCI_CTRL
+        jsr uci_wait_block
+        jmp uci_discard_data
+uci_drain_final:
+        lda #$02                ; DATA_ACC -> Idle
+        sta UCI_CTRL
+        rts
+
+uci_drain_stat_only:
         lda #$00
         sta ZP_STAT_LO
 uci_drain_stat:
@@ -1285,17 +1306,6 @@ uci_drain_stat:
         inc ZP_STAT_LO
         jmp uci_drain_stat
 uci_drain_stat_done:
-        lda UCI_CTRL
-        and #$30
-        cmp #$30                ; Data More?
-        bne uci_drain_final
-        lda #$02                ; DATA_ACC
-        sta UCI_CTRL
-        jsr uci_wait_block
-        jmp uci_discard_data
-uci_drain_final:
-        lda #$02                ; DATA_ACC -> Idle
-        sta UCI_CTRL
         rts
 
 ; Buffered UCI transaction (used for startup IDENTIFY, OPEN_UDP*, and send_hello)

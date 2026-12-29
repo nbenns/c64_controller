@@ -37,7 +37,7 @@ Each chunk begins with a 1-byte `chunk_id` followed by its payload:
 - `0..127`: copy next `ctrl + 1` literal bytes (`1..128`).
 
 ## Implementation Notes (`c64/engine.prg`)
-- **Packet size cap:** `READ_SOCKET` requests up to **508 bytes** (`$01FC`) per datagram into the 512-byte `$C300`–`$C4FF` receive buffer (`u16 payload_len` at `$C300/$C301` + up to 508 payload bytes), parsed via a 16-bit cursor.
+- **Packet size cap:** `READ_SOCKET` requests up to **1400 bytes** (`$0578`, safely below Ethernet MTU 1500) streamed **zero-copy directly from `$DF1E`** into target RAM/Color RAM/buffers — bypassing `$C300–$C4FF` completely and handling multi-block `Data More` (896 B UCI block size on firmware 3.16+) seamlessly. (`$C300–$C4FF` is used only for startup control responses.)
 - **Burst-drain polling:** When `READ_SOCKET` returns `00,OK`, the main loop skips the idle throttle delay and redundant status-row redraw to drain back-to-back bitmap packets at maximum UCI speed.
 - **`MEM_WRITE` (`0x01`) & `MEM_RLE` (`0x07`):** Full 16-bit destination pointer and length counters (handles payloads > 255 bytes crossing page boundaries cleanly).
 - **`SID_FRAME` (`0x02`):** Queued in a lock-free 256-byte ring buffer at `$C000` (up to 10 frames; overflow frames are dropped cleanly while preserving chunk parsing). Popped 25 bytes/frame via an unrolled loop in the line-250 vblank IRQ.

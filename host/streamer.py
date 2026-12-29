@@ -110,7 +110,7 @@ CHUNK_MEM_XOR_RLE = 0x0B
 DIGI_RATE_NTSC = 1022727 // 286   # 3576 Hz (CIA2 Timer A reload $011E)
 DIGI_RATE_PAL = 985248 // 286     # 3445 Hz (CIA2 Timer A reload $011E)
 
-MAX_UCI_PACKET_BYTES = 508
+MAX_UCI_PACKET_BYTES = 1400
 
 SPR_FLAG_X_MSB = 0x01
 SPR_FLAG_MC = 0x02
@@ -303,8 +303,8 @@ def chunk_digi_pcm(samples_packed: bytes) -> bytes:
 
 def chunk_mem_sparse(entries: list[tuple[int, int]]) -> bytes:
     """Build CHUNK_MEM_SPARSE payload (chunk_id=0x09, count:u8, [addr:u16, val:u8]*count)."""
-    if len(entries) > 167:
-        raise ValueError(f"MEM_SPARSE chunk too large (max 167 entries, got {len(entries)})")
+    if len(entries) > 250:
+        raise ValueError(f"MEM_SPARSE chunk too large (max 250 entries, got {len(entries)})")
     out = bytearray(struct.pack("<BB", CHUNK_MEM_SPARSE, len(entries)))
     for addr, val in entries:
         out.extend(struct.pack("<HB", addr & 0xFFFF, val & 0xFF))

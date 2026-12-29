@@ -117,7 +117,7 @@ int main(void) {
     len = c64_packet_add_mem_sparse(buf, sizeof(buf), 2, sp);
     assert(len == 4 + 2 + 6 && buf[3] == 1);
     assert(memcmp(&buf[4], "\x09\x02\x05\x30\x0a\x10\xd8\x0d", 8) == 0);
-    assert(c64_packet_add_mem_sparse(buf, sizeof(buf), 168, sp) == -1);
+    assert(c64_packet_add_mem_sparse(buf, sizeof(buf), 251, sp) == -1);
 
     printf("[C Test] Testing c64_packet_add_mem_nibble...\n");
     const uint8_t nib[3] = { 0x1A, 0x3C, 0x0F };
