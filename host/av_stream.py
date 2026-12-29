@@ -47,11 +47,32 @@ def _start_ffmpeg_video(device: str, mode: str, fps: int, mirror: bool) -> subpr
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=w * h * (3 if pix == "rgb24" else 1))
 
 
-def _start_ffmpeg_audio(sample_rate: int, audio_file: str | None = None) -> subprocess.Popen:
+def build_audio_filter(sample_rate: int, raw: bool = False) -> str | None:
+    """Real-time anti-aliasing + denoise + noise gate + compression chain for 4-bit C64 digi."""
+    if raw:
+        return None
+    lp_hz = min(2600, int(sample_rate * 0.43))
+    return (
+        f"highpass=f=180,lowpass=f={lp_hz},"
+        "afftdn=nr=18:nf=-30,"
+        "agate=threshold=0.025:ratio=4:attack=5:release=120,"
+        "acompressor=threshold=0.12:ratio=4:attack=5:release=80:makeup=2"
+    )
+
+
+def _start_ffmpeg_audio(
+    sample_rate: int,
+    audio_file: str | None = None,
+    audio_device: str = "default",
+    raw_audio: bool = False,
+) -> subprocess.Popen:
+    af = build_audio_filter(sample_rate, raw=raw_audio)
+    af_args = ["-af", af] if af else []
     if audio_file:
         cmd = [
             "ffmpeg", "-loglevel", "error",
             "-re", "-i", audio_file,
+            *af_args,
             "-ac", "1", "-ar", str(sample_rate),
             "-f", "u8", "-",
         ]
@@ -61,7 +82,8 @@ def _start_ffmpeg_audio(sample_rate: int, audio_file: str | None = None) -> subp
     for backend in ("pulse", "alsa"):
         cmd = [
             "ffmpeg", "-loglevel", "error",
-            "-f", backend, "-i", "default",
+            "-f", backend, "-i", audio_device,
+            *af_args,
             "-ac", "1", "-ar", str(sample_rate),
             "-f", "u8", "-",
         ]
@@ -69,7 +91,7 @@ def _start_ffmpeg_audio(sample_rate: int, audio_file: str | None = None) -> subp
         time.sleep(0.15)
         if proc.poll() is None:
             return proc
-    raise RuntimeError("Could not open microphone via ffmpeg (tried pulse and alsa).")
+    raise RuntimeError(f"Could not open microphone '{audio_device}' via ffmpeg (tried pulse and alsa).")
 
 
 def _reader_thread(proc: subprocess.Popen, frame_bytes: int, q: queue.Queue, stop_evt: threading.Event, latest_only: bool) -> None:
@@ -220,8 +242,12 @@ def main() -> None:
     parser.add_argument("--no-audio", action="store_true", help="Disable audio streaming")
     parser.add_argument("--audio-rate", type=int, default=3000,
                         help="4-bit digi sample rate in Hz (1500..6000, default: 3000 balanced CPU/voice)")
+    parser.add_argument("--audio-device", default="default",
+                        help="PulseAudio/PipeWire or ALSA mic source name (default: default)")
+    parser.add_argument("--raw-audio", action="store_true",
+                        help="Disable real-time highpass/lowpass/denoise/gate/compressor filter chain")
     parser.add_argument("--audio-file", help="Stream audio from a file (mp3/wav/etc.) instead of mic")
-    parser.add_argument("--gain", type=float, default=2.5, help="Audio gain multiplier for 4-bit digi (default: 2.5)")
+    parser.add_argument("--gain", type=float, default=1.4, help="Audio gain multiplier for 4-bit digi (default: 1.4)")
     parser.add_argument("--test-pattern", action="store_true", help="Use synthetic video instead of camera")
     parser.add_argument("--test-tone", action="store_true", help="Use synthetic arpeggio instead of mic")
     parser.add_argument("--duration", type=float, default=0.0, help="Duration in seconds (0 = until Ctrl+C)")
@@ -263,7 +289,7 @@ def main() -> None:
     # Audio chunk size: ~100 ms of 4-bit packed samples (~178 B at 3576 Hz -> low overhead)
     aud_samples_per_pkt = (sample_rate // 10) & ~1
     if not args.no_audio and not args.test_tone:
-        aud_proc = _start_ffmpeg_audio(sample_rate, args.audio_file)
+        aud_proc = _start_ffmpeg_audio(sample_rate, args.audio_file, args.audio_device, args.raw_audio)
         threading.Thread(target=_reader_thread, args=(aud_proc, aud_samples_per_pkt, aud_q, stop_evt, False), daemon=True).start()
 
     seq = 0
