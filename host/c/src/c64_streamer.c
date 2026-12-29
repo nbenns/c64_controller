@@ -69,6 +69,30 @@ static int packet_end_offset(const uint8_t *buf, size_t max_len, size_t *out_off
             enc_len = (uint16_t)(buf[offset + 3] | ((uint16_t)buf[offset + 4] << 8));
             if (offset + 5 + enc_len > max_len) return -1;
             offset += 5 + enc_len;
+        } else if (cid == C64_CHUNK_DIGI_PCM) {
+            uint8_t count;
+            if (offset + 2 > max_len) return -1;
+            count = buf[offset + 1];
+            if (offset + 2 + (size_t)count > max_len) return -1;
+            offset += 2 + (size_t)count;
+        } else if (cid == C64_CHUNK_MEM_SPARSE) {
+            uint8_t count;
+            if (offset + 2 > max_len) return -1;
+            count = buf[offset + 1];
+            if (offset + 2 + (size_t)count * 3 > max_len) return -1;
+            offset += 2 + ((size_t)count * 3);
+        } else if (cid == C64_CHUNK_MEM_NIBBLE) {
+            uint8_t pair_count;
+            if (offset + 4 > max_len) return -1;
+            pair_count = buf[offset + 3];
+            if (offset + 4 + (size_t)pair_count > max_len) return -1;
+            offset += 4 + (size_t)pair_count;
+        } else if (cid == C64_CHUNK_MEM_XOR_RLE) {
+            uint16_t enc_len;
+            if (offset + 5 > max_len) return -1;
+            enc_len = (uint16_t)(buf[offset + 3] | ((uint16_t)buf[offset + 4] << 8));
+            if (offset + 5 + enc_len > max_len) return -1;
+            offset += 5 + enc_len;
         } else {
             return -1; /* Unknown chunk */
         }
@@ -197,6 +221,79 @@ int c64_packet_add_mem_rle(uint8_t *buf, size_t max_len, uint16_t addr, uint16_t
     if (offset + 5 + enc_len > max_len) return -1;
 
     buf[offset] = C64_CHUNK_MEM_RLE;
+    buf[offset + 1] = (uint8_t)(addr & 0xFF);
+    buf[offset + 2] = (uint8_t)((addr >> 8) & 0xFF);
+    buf[offset + 3] = (uint8_t)(enc_len & 0xFF);
+    buf[offset + 4] = (uint8_t)((enc_len >> 8) & 0xFF);
+    if (enc_len > 0) {
+        memcpy(&buf[offset + 5], data, enc_len);
+    }
+    buf[3] = (uint8_t)(buf[3] + 1);
+    return (int)(offset + 5 + enc_len);
+}
+
+int c64_packet_add_digi_pcm(uint8_t *buf, size_t max_len, uint8_t count, const uint8_t *samples) {
+    size_t offset;
+    if (!samples && count > 0) return -1;
+    if (packet_end_offset(buf, max_len, &offset) != 0) return -1;
+    if (offset + 2 + (size_t)count > max_len) return -1;
+
+    buf[offset] = C64_CHUNK_DIGI_PCM;
+    buf[offset + 1] = count;
+    if (count > 0) {
+        memcpy(&buf[offset + 2], samples, count);
+    }
+    buf[3] = (uint8_t)(buf[3] + 1);
+    return (int)(offset + 2 + (size_t)count);
+}
+
+int c64_packet_add_mem_sparse(uint8_t *buf, size_t max_len, uint8_t count, const c64_sparse_entry_t *entries) {
+    size_t offset;
+    size_t required;
+    uint8_t k;
+
+    if (count > 167) return -1;
+    if (!entries && count > 0) return -1;
+    if (packet_end_offset(buf, max_len, &offset) != 0) return -1;
+    required = 2 + ((size_t)count * 3);
+    if (offset + required > max_len) return -1;
+
+    buf[offset] = C64_CHUNK_MEM_SPARSE;
+    buf[offset + 1] = count;
+    for (k = 0; k < count; k++) {
+        size_t base = offset + 2 + ((size_t)k * 3);
+        buf[base + 0] = (uint8_t)(entries[k].addr & 0xFF);
+        buf[base + 1] = (uint8_t)((entries[k].addr >> 8) & 0xFF);
+        buf[base + 2] = entries[k].val;
+    }
+    buf[3] = (uint8_t)(buf[3] + 1);
+    return (int)(offset + required);
+}
+
+int c64_packet_add_mem_nibble(uint8_t *buf, size_t max_len, uint16_t addr, uint8_t pair_count, const uint8_t *pairs) {
+    size_t offset;
+    if (!pairs && pair_count > 0) return -1;
+    if (packet_end_offset(buf, max_len, &offset) != 0) return -1;
+    if (offset + 4 + (size_t)pair_count > max_len) return -1;
+
+    buf[offset] = C64_CHUNK_MEM_NIBBLE;
+    buf[offset + 1] = (uint8_t)(addr & 0xFF);
+    buf[offset + 2] = (uint8_t)((addr >> 8) & 0xFF);
+    buf[offset + 3] = pair_count;
+    if (pair_count > 0) {
+        memcpy(&buf[offset + 4], pairs, pair_count);
+    }
+    buf[3] = (uint8_t)(buf[3] + 1);
+    return (int)(offset + 4 + (size_t)pair_count);
+}
+
+int c64_packet_add_mem_xor_rle(uint8_t *buf, size_t max_len, uint16_t addr, uint16_t enc_len, const uint8_t *data) {
+    size_t offset;
+    if (!data && enc_len > 0) return -1;
+    if (packet_end_offset(buf, max_len, &offset) != 0) return -1;
+    if (offset + 5 + enc_len > max_len) return -1;
+
+    buf[offset] = C64_CHUNK_MEM_XOR_RLE;
     buf[offset + 1] = (uint8_t)(addr & 0xFF);
     buf[offset + 2] = (uint8_t)((addr >> 8) & 0xFF);
     buf[offset + 3] = (uint8_t)(enc_len & 0xFF);

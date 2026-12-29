@@ -2,7 +2,7 @@
 
 | Address Range | Size | Purpose |
 |---|---|---|
-| `$0002`–`$002A` | 41 B | Engine zero page (UCI state, 16-bit packet cursor, RLE len, burst flag, SID, FLIP, raster & sprite mux) |
+| `$0002`–`$0033` | 50 B | Engine zero page (UCI, 16-bit packet cursor, RLE, burst, SID, FLIP, raster, sprite mux, digi NMI) |
 | `$00F0`–`$00F9` | 7 B | Temp pointers for `MEM_WRITE`, ASCII copy (`$F0`–`$F4`), sprite ptr table (`$F8`–`$F9`); `$FB`–`$FE` free |
 | `$0400`–`$07E7` | 1 KB | Default Screen RAM (status UI) |
 | `$0801`–`$14FF` | ~3.2 KB | Unified `c64/engine.prg` (BASIC stub + UCI driver + main loop + unified IRQ/mux) |
@@ -20,6 +20,7 @@
 | `$C600`–`$C61F` | 32 B | **UCI Command Construction Buffer** |
 | `$C700`–`$C7FF` | 256 B | **Sprite Multiplex Table (Back Buffer)** (`count:u8` + up to 48 `[x_lo, y, ptr, color, flags]`) |
 | `$C800`–`$C8FF` | 256 B | **Sprite Multiplex Table (Front Buffer)** (swapped from `$C700` on vblank) |
+| `$C900`–`$CCFF` | 1 KB | **Digi PCM Audio Ring Buffer** (2,048 packed 4-bit samples, CIA2 NMI ~3.5 kHz) |
 | `$D000`–`$DFFF` | 4 KB | I/O Space (VIC-II `$D000`, SID `$D400`, Color RAM `$D800`, CIA `$DC00/$DD00`, UCI `$DF1C–$DF1F`) |
 | `$FFFA`–`$FFFF` | 6 B | Direct NMI (`RTI`) and IRQ (`irq_vblank` / `irq_split`) vectors (`$01 = $35`) |
 

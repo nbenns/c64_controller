@@ -25,6 +25,10 @@ class _C64SpriteEntry(ctypes.Structure):
     ]
 
 
+class _C64SparseEntry(ctypes.Structure):
+    _fields_ = [("addr", ctypes.c_uint16), ("val", ctypes.c_uint8)]
+
+
 def _configure_c64_lib(lib: ctypes.CDLL) -> None:
     lib.c64_packet_init.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint8]
     lib.c64_packet_init.restype = ctypes.c_int
@@ -53,6 +57,22 @@ def _configure_c64_lib(lib: ctypes.CDLL) -> None:
         ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_void_p
     ]
     lib.c64_packet_add_mem_rle.restype = ctypes.c_int
+    lib.c64_packet_add_digi_pcm.argtypes = [
+        ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint8, ctypes.c_void_p
+    ]
+    lib.c64_packet_add_digi_pcm.restype = ctypes.c_int
+    lib.c64_packet_add_mem_sparse.argtypes = [
+        ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint8, ctypes.POINTER(_C64SparseEntry)
+    ]
+    lib.c64_packet_add_mem_sparse.restype = ctypes.c_int
+    lib.c64_packet_add_mem_nibble.argtypes = [
+        ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint16, ctypes.c_uint8, ctypes.c_void_p
+    ]
+    lib.c64_packet_add_mem_nibble.restype = ctypes.c_int
+    lib.c64_packet_add_mem_xor_rle.argtypes = [
+        ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_void_p
+    ]
+    lib.c64_packet_add_mem_xor_rle.restype = ctypes.c_int
 
 
 LIB_PATH = os.path.join(os.path.dirname(__file__), "c", "libc64streamer.so")
@@ -82,6 +102,13 @@ CHUNK_FLIP = 0x04
 CHUNK_PING = 0x05
 CHUNK_SPRITE_LIST = 0x06
 CHUNK_MEM_RLE = 0x07
+CHUNK_DIGI_PCM = 0x08
+CHUNK_MEM_SPARSE = 0x09
+CHUNK_MEM_NIBBLE = 0x0A
+CHUNK_MEM_XOR_RLE = 0x0B
+
+DIGI_RATE_NTSC = 1022727 // 286   # 3576 Hz (CIA2 Timer A reload $011E)
+DIGI_RATE_PAL = 985248 // 286     # 3445 Hz (CIA2 Timer A reload $011E)
 
 MAX_UCI_PACKET_BYTES = 508
 
@@ -147,6 +174,33 @@ def build_packet(seq: int, chunks: list[bytes]) -> bytes:
             if len(chunk) != 5 + enc_len:
                 raise ValueError(f"MEM_RLE length mismatch: expected {5 + enc_len}, got {len(chunk)}")
             n = c64_lib.c64_packet_add_mem_rle(buf, len(buf), addr, enc_len, chunk[5:] if enc_len else None)
+        elif cid == CHUNK_DIGI_PCM and len(chunk) >= 2:
+            count = chunk[1]
+            if len(chunk) != 2 + count:
+                raise ValueError(f"DIGI_PCM length mismatch: expected {2 + count}, got {len(chunk)}")
+            n = c64_lib.c64_packet_add_digi_pcm(buf, len(buf), count, chunk[2:] if count else None)
+        elif cid == CHUNK_MEM_SPARSE and len(chunk) >= 2:
+            count = chunk[1]
+            if len(chunk) != 2 + count * 3:
+                raise ValueError(f"MEM_SPARSE length mismatch: expected {2 + count * 3}, got {len(chunk)}")
+            if count > 0:
+                arr = (_C64SparseEntry * count)()
+                for i in range(count):
+                    b = 2 + i * 3
+                    arr[i] = _C64SparseEntry(chunk[b] | (chunk[b + 1] << 8), chunk[b + 2])
+                n = c64_lib.c64_packet_add_mem_sparse(buf, len(buf), count, arr)
+            else:
+                n = c64_lib.c64_packet_add_mem_sparse(buf, len(buf), 0, None)
+        elif cid == CHUNK_MEM_NIBBLE and len(chunk) >= 4:
+            addr, pair_count = struct.unpack("<HB", chunk[1:4])
+            if len(chunk) != 4 + pair_count:
+                raise ValueError(f"MEM_NIBBLE length mismatch: expected {4 + pair_count}, got {len(chunk)}")
+            n = c64_lib.c64_packet_add_mem_nibble(buf, len(buf), addr, pair_count, chunk[4:] if pair_count else None)
+        elif cid == CHUNK_MEM_XOR_RLE and len(chunk) >= 5:
+            addr, enc_len = struct.unpack("<HH", chunk[1:5])
+            if len(chunk) != 5 + enc_len:
+                raise ValueError(f"MEM_XOR_RLE length mismatch: expected {5 + enc_len}, got {len(chunk)}")
+            n = c64_lib.c64_packet_add_mem_xor_rle(buf, len(buf), addr, enc_len, chunk[5:] if enc_len else None)
         else:
             raise ValueError(f"Unsupported chunk id=0x{cid:02X} len={len(chunk)}")
         if n < 0:
@@ -235,6 +289,61 @@ def chunk_mem_auto(addr: int, data: bytes) -> bytes:
     if len(enc) < len(data):
         return chunk_mem_rle(addr, enc, pre_encoded=True)
     return chunk_mem_write(addr, data)
+
+
+def chunk_digi_pcm(samples_packed: bytes) -> bytes:
+    """Build CHUNK_DIGI_PCM payload (chunk_id=0x08, count:u8, packed 4-bit nibble pairs).
+
+    High nibble plays first, low nibble second. Empty bytes stops CIA2 NMI digi playback.
+    """
+    if len(samples_packed) > 250:
+        raise ValueError(f"DIGI_PCM chunk too large (max 250 bytes, got {len(samples_packed)})")
+    return struct.pack("<BB", CHUNK_DIGI_PCM, len(samples_packed)) + samples_packed
+
+
+def chunk_mem_sparse(entries: list[tuple[int, int]]) -> bytes:
+    """Build CHUNK_MEM_SPARSE payload (chunk_id=0x09, count:u8, [addr:u16, val:u8]*count)."""
+    if len(entries) > 167:
+        raise ValueError(f"MEM_SPARSE chunk too large (max 167 entries, got {len(entries)})")
+    out = bytearray(struct.pack("<BB", CHUNK_MEM_SPARSE, len(entries)))
+    for addr, val in entries:
+        out.extend(struct.pack("<HB", addr & 0xFFFF, val & 0xFF))
+    return bytes(out)
+
+
+def chunk_mem_nibble(addr: int, values: bytes) -> bytes:
+    """Build CHUNK_MEM_NIBBLE payload (chunk_id=0x0A, addr:u16, pair_count:u8, packed 4-bit pairs).
+
+    Encodes an even number of 4-bit values (0..15) at half the wire size — ideal for
+    80x50 quarter-block screen RAM and 40x25 Color RAM!
+    """
+    if len(values) & 1:
+        raise ValueError("MEM_NIBBLE requires an even number of values")
+    pair_count = len(values) // 2
+    if pair_count > 250:
+        raise ValueError(f"MEM_NIBBLE chunk too large (max 250 pairs, got {pair_count})")
+    pairs = bytes(((values[i] & 0x0F) << 4) | (values[i + 1] & 0x0F) for i in range(0, len(values), 2))
+    return struct.pack("<BHB", CHUNK_MEM_NIBBLE, addr & 0xFFFF, pair_count) + pairs
+
+
+def chunk_mem_xor_rle(addr: int, delta_or_encoded: bytes, pre_encoded: bool = False) -> bytes:
+    """Build CHUNK_MEM_XOR_RLE payload (chunk_id=0x0B, addr:u16, enc_len:u16, data)."""
+    enc = delta_or_encoded if pre_encoded else rle_encode(delta_or_encoded)
+    return struct.pack("<BHH", CHUNK_MEM_XOR_RLE, addr & 0xFFFF, len(enc) & 0xFFFF) + enc
+
+
+def pack_u8_to_digi4(pcm_u8: bytes, gain: float = 2.0) -> bytes:
+    """Convert unsigned 8-bit PCM samples (centered at 128) into packed 4-bit nibble pairs."""
+    n = len(pcm_u8) & ~1
+    out = bytearray(n // 2)
+    scale = (15.0 / 255.0) * gain
+    for i in range(0, n, 2):
+        s0 = int(round(7.5 + (pcm_u8[i] - 127.5) * scale))
+        s1 = int(round(7.5 + (pcm_u8[i + 1] - 127.5) * scale))
+        s0 = 0 if s0 < 0 else (15 if s0 > 15 else s0)
+        s1 = 0 if s1 < 0 else (15 if s1 > 15 else s1)
+        out[i >> 1] = (s0 << 4) | s1
+    return bytes(out)
 
 
 def chunk_flip(vic_bank: int, d018: int, d016: int = 0x08, d011: int = 0x1B) -> bytes:
@@ -490,6 +599,24 @@ def run_unit_tests() -> None:
     assert pkt_rle == bytes.fromhex("c6010901070060050083aa011122"), pkt_rle.hex()
     assert build_packet(10, [chunk_mem_auto(0x6000, b"\x00" * 40)])[4] == CHUNK_MEM_RLE
     assert build_packet(11, [chunk_mem_auto(0x6000, bytes(range(40)))])[4] == CHUNK_MEM_WRITE
+
+    # Test DIGI_PCM packing and serialization
+    packed = pack_u8_to_digi4(bytes([0, 255, 128, 128]), gain=1.0)
+    assert packed == bytes([0x0F, 0x88]), packed.hex()
+    assert build_packet(12, [chunk_digi_pcm(bytes([0x8F, 0x07]))]) == bytes.fromhex("c6010c0108028f07")
+    assert build_packet(13, [chunk_digi_pcm(b"")]) == bytes.fromhex("c6010d010800")
+
+    # Test MEM_SPARSE serialization
+    pkt_sp = build_packet(14, [chunk_mem_sparse([(0x3005, 0x0A), (0xD810, 0x0D)])])
+    assert pkt_sp == bytes.fromhex("c6010e01090205300a10d80d"), pkt_sp.hex()
+
+    # Test MEM_NIBBLE serialization
+    pkt_nb = build_packet(15, [chunk_mem_nibble(0x3000, bytes([1, 10, 3, 12, 0, 15]))])
+    assert pkt_nb == bytes.fromhex("c6010f010a0030031a3c0f"), pkt_nb.hex()
+
+    # Test MEM_XOR_RLE serialization
+    pkt_xr = build_packet(16, [chunk_mem_xor_rle(0x6000, b"\x00" * 5 + b"\xFF")])
+    assert pkt_xr == bytes.fromhex("c60110010b00600400830000ff"), pkt_xr.hex()
 
     # Test C64U-HELLO discovery (older firmware with ephemeral local UDP port)
     rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

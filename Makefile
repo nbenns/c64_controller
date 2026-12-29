@@ -29,6 +29,7 @@ host-test: host-lib
 	python3 host/streamer.py --test
 	python3 host/demo.py --test
 	python3 host/bitmap.py --test
+	python3 host/av_stream.py --test
 
 host-dry-run: host-lib
 	python3 host/streamer.py --dry-run --ping

@@ -14,8 +14,10 @@ import time
 from host.streamer import (
     build_packet,
     build_sid_registers,
+    chunk_digi_pcm,
     chunk_flip,
     chunk_mem_rle,
+    chunk_mem_sparse,
     chunk_mem_write,
     chunk_ping,
     chunk_raster_list,
@@ -35,6 +37,7 @@ c64_state = {
     "vic_d018": 0x14,      # VIC setup
     "raster_splits": [],   # Queued RASTER_LIST entries [(line, reg_lo, val), ...]
     "sprites": [],         # Queued SPRITE_LIST entries [(x_lo, y, ptr, color, flags), ...]
+    "digi_bytes": bytearray(),  # Queued DIGI_PCM packed bytes
     "ram": {},             # Memory writes
     "sid_regs": [0] * 25,  # $D400-$D418
     "sid_ring_count": 0,
@@ -150,6 +153,29 @@ def c64_simulated_receiver() -> None:
                         break
                 else:
                     break
+            elif chunk_id == 0x08:  # CHUNK_DIGI_PCM
+                if offset + 2 <= len(data):
+                    count = data[offset + 1]
+                    if offset + 2 + count <= len(data):
+                        c64_state["digi_bytes"].extend(data[offset + 2 : offset + 2 + count])
+                        offset += 2 + count
+                    else:
+                        break
+                else:
+                    break
+            elif chunk_id == 0x09:  # CHUNK_MEM_SPARSE
+                if offset + 2 <= len(data):
+                    count = data[offset + 1]
+                    if offset + 2 + count * 3 <= len(data):
+                        for idx in range(count):
+                            b = offset + 2 + idx * 3
+                            addr = data[b] | (data[b + 1] << 8)
+                            c64_state["ram"][addr] = data[b + 2]
+                        offset += 2 + count * 3
+                    else:
+                        break
+                else:
+                    break
             else:
                 break
 
@@ -174,6 +200,7 @@ def run_integration_test() -> bool:
     rle_raw = b"\xAA" * 64 + b"RLE!" + b"\x55" * 32
     expected_splits = [(100, 0x20, 0x02), (180, 0x21, 0x06)]
     expected_sprites = [(120, 90, 0xE0, 0x07, 0x00), (40, 150, 0xE0, 0x03, 0x01)]
+    expected_digi = bytes([0x8F, 0x07, 0x4C, 0x2E])
     pkt = build_packet(
         seq=42,
         chunks=[
@@ -181,8 +208,10 @@ def run_integration_test() -> bool:
             chunk_sid_frame(sid_data),
             chunk_mem_write(0x4000, mem_data),
             chunk_mem_rle(0x6000, rle_raw),
+            chunk_mem_sparse([(0x3005, 0x0A), (0xD810, 0x0D)]),
             chunk_raster_list(expected_splits),
             chunk_sprite_list(expected_sprites),
+            chunk_digi_pcm(expected_digi),
             chunk_flip(vic_bank=1, d018=0x14),
         ],
     )
@@ -207,6 +236,9 @@ def run_integration_test() -> bool:
         and rle_got == rle_raw
         and c64_state["raster_splits"] == expected_splits
         and c64_state["sprites"] == expected_sprites
+        and c64_state["ram"].get(0x3005) == 0x0A
+        and c64_state["ram"].get(0xD810) == 0x0D
+        and bytes(c64_state["digi_bytes"]) == expected_digi
         and c64_state["flips_count"] == 1
         and c64_state["vic_bank"] == 1
         and c64_state["vic_d018"] == 0x14

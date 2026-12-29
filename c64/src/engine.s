@@ -59,6 +59,15 @@ ZP_PKT_END_HI   = $27
 ZP_RLE_LEN_LO   = $28   ; 16-bit remaining length for MEM_WRITE / MEM_RLE
 ZP_RLE_LEN_HI   = $29
 ZP_BURST        = $2A   ; 1 while draining back-to-back 00,OK packets
+ZP_DIGI_TAIL_LO = $2B   ; NMI-only read pointer in $C900-$CCFF
+ZP_DIGI_TAIL_HI = $2C
+ZP_DIGI_HEAD_LO = $2D   ; published write pointer in $C900-$CCFF (NMI-atomic)
+ZP_DIGI_HEAD_HI = $2E
+ZP_DIGI_NIB     = $2F   ; 0 = fetch byte & play hi nibble, 1 = play lo nibble
+ZP_DIGI_CUR     = $30   ; current packed digi byte
+ZP_DIGI_ON      = $31   ; 1 when CIA2 Timer A NMI digi playback is active
+ZP_DIGI_TMP_LO  = $32   ; main-loop staging write pointer for chunk_digi
+ZP_DIGI_TMP_HI  = $33
 
 ZP_SRC_LO       = $F0
 ZP_SRC_HI       = $F1
@@ -85,6 +94,8 @@ STAT_BUF        = $C500 ; 32 B  (NUL-terminated ASCII status string)
 CMD_BUF         = $C600 ; 32 B  (UCI command construction buffer)
 SPR_BACK        = $C700 ; 256 B (count + up to 48 [x_lo, y, ptr, color, flags])
 SPR_FRONT       = $C800 ; 256 B (swapped from $C700 on vblank)
+DIGI_RING_START = $C9   ; 1 KB ring buffer ($C900-$CCFF, 2048 4-bit samples)
+DIGI_RING_END   = $CD
 
 ; ============================================================================
 ; PRG Load Address ($0801) & BASIC Stub: 10 SYS 2061 ($080D)
@@ -132,6 +143,15 @@ start:
         sta ZP_SPR_COUNT
         sta ZP_SPR_NEXT
         sta ZP_BURST
+        sta ZP_DIGI_ON
+        sta ZP_DIGI_NIB
+        sta ZP_DIGI_CUR
+        sta ZP_DIGI_TAIL_LO
+        sta ZP_DIGI_HEAD_LO
+        lda #DIGI_RING_START
+        sta ZP_DIGI_TAIL_HI
+        sta ZP_DIGI_HEAD_HI
+        lda #$00
         sta RASTER_BACK
         sta RASTER_FRONT
         sta SPR_BACK
@@ -561,6 +581,18 @@ chunk_loop:
 :       cmp #$07
         bne :+
         jmp chunk_rle
+:       cmp #$08
+        bne :+
+        jmp chunk_digi
+:       cmp #$09
+        bne :+
+        jmp chunk_sparse
+:       cmp #$0A
+        bne :+
+        jmp chunk_nibble
+:       cmp #$0B
+        bne :+
+        jmp chunk_xor_rle
 :
 chunk_to_main:
         jmp main_loop
@@ -804,6 +836,313 @@ sprites_done:
 sprites_abort:
         jmp main_loop
 
+; Push packed 4-bit PCM nibble pairs into 1 KB ring buffer ($C900-$CCFF).
+; count == 0 stops CIA2 Timer A NMI and silences $D418.
+; Main loop stages bytes using ZP_DIGI_TMP and masks CIA2 NMI only during the
+; 2-byte HEAD publish (8 cycles, zero lost timer ticks).
+chunk_digi:
+        jsr pkt_read_byte       ; count (0..250)
+        sta ZP_TMP
+        tax                     ; refresh Z from count
+        bne :+
+        jmp digi_stop
+:
+
+        ; Initialize staging pointer from current HEAD
+        lda ZP_DIGI_HEAD_LO
+        sta ZP_DIGI_TMP_LO
+        lda ZP_DIGI_HEAD_HI
+        sta ZP_DIGI_TMP_HI
+digi_copy_loop:
+        jsr pkt_read_byte       ; always consume byte from packet even if ring full
+        pha
+        ; Compute next = (tmp + 1) wrapped to [$C900, $CD00)
+        lda ZP_DIGI_TMP_LO
+        clc
+        adc #$01
+        sta ZP_SRC_LO
+        lda ZP_DIGI_TMP_HI
+        adc #$00
+        cmp #DIGI_RING_END
+        bne :+
+        lda #DIGI_RING_START
+:       sta ZP_SRC_HI
+        ; Drop byte if ring is full (next == TAIL)
+        cmp ZP_DIGI_TAIL_HI
+        bne digi_has_room
+        lda ZP_SRC_LO
+        cmp ZP_DIGI_TAIL_LO
+        beq digi_drop_byte
+digi_has_room:
+        pla
+        ldy #$00
+        sta (ZP_DIGI_TMP_LO),y
+        lda ZP_SRC_LO
+        sta ZP_DIGI_TMP_LO
+        lda ZP_SRC_HI
+        sta ZP_DIGI_TMP_HI
+        jmp digi_next_sample
+digi_drop_byte:
+        pla
+digi_next_sample:
+        dec ZP_TMP
+        bne digi_copy_loop
+
+        ; Atomically publish HEAD (mask CIA2 NMI briefly if already running)
+        lda ZP_DIGI_ON
+        beq digi_publish_and_start
+        lda #$7F
+        sta $DD0D               ; mask CIA2 NMI (Timer A keeps counting)
+        lda ZP_DIGI_TMP_LO
+        sta ZP_DIGI_HEAD_LO
+        lda ZP_DIGI_TMP_HI
+        sta ZP_DIGI_HEAD_HI
+        lda #$81
+        sta $DD0D               ; re-enable CIA2 Timer A NMI
+        dec ZP_CHUNKS
+        jmp chunk_loop
+
+digi_publish_and_start:
+        lda ZP_DIGI_TMP_LO
+        sta ZP_DIGI_HEAD_LO
+        lda ZP_DIGI_TMP_HI
+        sta ZP_DIGI_HEAD_HI
+        ; Configure 8580/6581 digi-boost (Voice 3 steady DC bias -> loud $D418 PCM)
+        lda #$00
+        sta $D40E               ; Voice 3 freq lo = 0
+        sta $D40F               ; Voice 3 freq hi = 0
+        sta $D413               ; A=0, D=0
+        sta $D417               ; filter routing off
+        sta ZP_DIGI_NIB
+        lda #$FF
+        sta $D410               ; Voice 3 PW lo
+        lda #$0F
+        sta $D411               ; Voice 3 PW hi ($0FFF)
+        lda #$F0
+        sta $D414               ; S=15, R=0
+        lda #$49
+        sta $D412               ; Pulse + Test + Gate (steady high DC on 8580/6581)
+        ; Install CIA2 Timer A NMI handler at $FFFA/$FFFB (reload $011E = 286 cycles)
+        lda #<nmi_digi
+        sta $FFFA
+        lda #>nmi_digi
+        sta $FFFB
+        lda #$1E
+        sta $DD04               ; Timer A lo = 286 -> 3576 Hz NTSC / 3445 Hz PAL
+        lda #$01
+        sta $DD05               ; Timer A hi
+        lda #$11
+        sta $DD0E               ; Start Timer A, continuous reload
+        lda #$01
+        sta ZP_DIGI_ON
+        lda $DD0D               ; clear pending CIA2 flags
+        lda #$81
+        sta $DD0D               ; Enable CIA2 Timer A NMI
+        dec ZP_CHUNKS
+        jmp chunk_loop
+
+digi_stop:
+        lda #$7F
+        sta $DD0D               ; disable CIA2 NMIs
+        lda $DD0D               ; clear pending flags
+        lda #$00
+        sta $DD0E               ; stop Timer A
+        sta $D418               ; silence master volume
+        sta $D412               ; release Voice 3 digi-boost
+        sta ZP_DIGI_ON
+        sta ZP_DIGI_NIB
+        sta ZP_DIGI_TAIL_LO
+        sta ZP_DIGI_HEAD_LO
+        lda #DIGI_RING_START
+        sta ZP_DIGI_TAIL_HI
+        sta ZP_DIGI_HEAD_HI
+        lda #<irq_rti
+        sta $FFFA
+        lda #>irq_rti
+        sta $FFFB
+        dec ZP_CHUNKS
+        jmp chunk_loop
+
+; ============================================================================
+; CIA2 Timer A NMI: 4-bit $D418 Digi PCM Player (~57-89 cycles, never touches UCI)
+; ============================================================================
+nmi_digi:
+        pha                     ; 3
+        tya                     ; 2
+        pha                     ; 3
+        lda $DD0D               ; 4 - ACK CIA2 Timer A NMI
+        lda ZP_DIGI_NIB         ; 3 - 0 = fetch new byte (hi nibble), 1 = lo nibble
+        beq nmi_digi_fetch      ; 2 (3 taken)
+        lda ZP_DIGI_CUR         ; 3
+        and #$0F                ; 2
+        sta $D418               ; 4
+        lda #$00                ; 2
+        sta ZP_DIGI_NIB         ; 3
+        jmp nmi_digi_exit       ; 3
+nmi_digi_fetch:
+        lda ZP_DIGI_TAIL_LO     ; 3
+        cmp ZP_DIGI_HEAD_LO     ; 3
+        bne nmi_digi_have       ; 2 (3 taken)
+        lda ZP_DIGI_TAIL_HI     ; 3
+        cmp ZP_DIGI_HEAD_HI     ; 3
+        beq nmi_digi_exit       ; 2 (underrun: hold last sample silently)
+nmi_digi_have:
+        ldy #$00                ; 2
+        lda (ZP_DIGI_TAIL_LO),y ; 5
+        sta ZP_DIGI_CUR         ; 3
+        inc ZP_DIGI_TAIL_LO     ; 5
+        bne :+                  ; 3
+        inc ZP_DIGI_TAIL_HI     ; 5
+        lda ZP_DIGI_TAIL_HI     ; 3
+        cmp #DIGI_RING_END      ; 2 - wrap $CD00 -> $C900
+        bne :+                  ; 3
+        lda #DIGI_RING_START    ; 2
+        sta ZP_DIGI_TAIL_HI     ; 3
+:       lda ZP_DIGI_CUR         ; 3
+        lsr                     ; 2
+        lsr                     ; 2
+        lsr                     ; 2
+        lsr                     ; 2
+        sta $D418               ; 4
+        lda #$01                ; 2
+        sta ZP_DIGI_NIB         ; 3
+nmi_digi_exit:
+        pla                     ; 4
+        tay                     ; 2
+        pla                     ; 4
+        rti                     ; 6
+
+; Write scattered single-byte updates directly to 16-bit addresses (chunk_id = 0x09)
+; Format: count:u8 (0..167), [addr_lo:u8, addr_hi:u8, val:u8] * count
+chunk_sparse:
+        jsr pkt_read_byte       ; count
+        sta ZP_TMP
+        tax                     ; refresh Z from count
+        beq sparse_done
+sparse_loop:
+        jsr pkt_read_byte       ; addr_lo
+        sta ZP_DST_LO
+        jsr pkt_read_byte       ; addr_hi
+        sta ZP_DST_HI
+        jsr pkt_read_byte       ; val
+        ldy #$00
+        sta (ZP_DST_LO),y
+        dec ZP_TMP
+        bne sparse_loop
+sparse_done:
+        dec ZP_CHUNKS
+        jmp chunk_loop
+
+; Unpack 4-bit nibble pairs (hi then lo) into pair_count * 2 bytes at addr (chunk_id = 0x0A)
+; Cuts full 80x50 quarter-block and 40x25 Color RAM frames strictly in half (500 B).
+chunk_nibble:
+        jsr pkt_read_byte       ; addr_lo
+        sta ZP_DST_LO
+        jsr pkt_read_byte       ; addr_hi
+        sta ZP_DST_HI
+        jsr pkt_read_byte       ; pair_count (0..250)
+        sta ZP_TMP
+        tax                     ; refresh Z from pair_count
+        beq nibble_done
+nibble_loop:
+        jsr pkt_read_byte
+        pha
+        lsr
+        lsr
+        lsr
+        lsr
+        ldy #$00
+        sta (ZP_DST_LO),y       ; hi nibble -> addr
+        inc ZP_DST_LO
+        bne :+
+        inc ZP_DST_HI
+:       pla
+        and #$0F
+        sta (ZP_DST_LO),y       ; lo nibble -> addr + 1
+        inc ZP_DST_LO
+        bne :+
+        inc ZP_DST_HI
+:       dec ZP_TMP
+        bne nibble_loop
+nibble_done:
+        dec ZP_CHUNKS
+        jmp chunk_loop
+
+; PackBits-style RLE XORed in place into RAM at addr (chunk_id = 0x0B).
+; Zero runs advance ZP_DST in O(1) without touching RAM (~10 cycles for up to 129 B!).
+chunk_xor_rle:
+        jsr pkt_read_byte
+        sta ZP_DST_LO
+        jsr pkt_read_byte
+        sta ZP_DST_HI
+        jsr pkt_read_byte
+        sta ZP_RLE_LEN_LO
+        jsr pkt_read_byte
+        sta ZP_RLE_LEN_HI
+xrle_loop:
+        lda ZP_RLE_LEN_LO
+        ora ZP_RLE_LEN_HI
+        beq xrle_done
+        jsr rle_get_byte
+        cmp #$80
+        bcs xrle_run
+        clc
+        adc #$01
+        sta ZP_TMP              ; literal count (1..128)
+xrle_lit_loop:
+        lda ZP_RLE_LEN_LO
+        ora ZP_RLE_LEN_HI
+        beq xrle_abort
+        jsr rle_get_byte
+        tax                     ; refresh Z from A (skip 0x00 writes)
+        beq xrle_lit_adv
+        ldy #$00
+        eor (ZP_DST_LO),y
+        sta (ZP_DST_LO),y
+xrle_lit_adv:
+        inc ZP_DST_LO
+        bne :+
+        inc ZP_DST_HI
+:       dec ZP_TMP
+        bne xrle_lit_loop
+        jmp xrle_loop
+xrle_run:
+        and #$7F
+        clc
+        adc #$02
+        sta ZP_TMP              ; repeat count (2..129)
+        lda ZP_RLE_LEN_LO
+        ora ZP_RLE_LEN_HI
+        beq xrle_abort
+        jsr rle_get_byte
+        tax                     ; refresh Z from val
+        beq xrle_skip_run       ; val == 0: advance DST by ZP_TMP in O(1)!
+        sta ZP_SRC_LO           ; stash non-zero XOR mask
+        ldy #$00
+xrle_run_loop:
+        lda (ZP_DST_LO),y
+        eor ZP_SRC_LO
+        sta (ZP_DST_LO),y
+        inc ZP_DST_LO
+        bne :+
+        inc ZP_DST_HI
+:       dec ZP_TMP
+        bne xrle_run_loop
+        jmp xrle_loop
+xrle_skip_run:
+        lda ZP_DST_LO
+        clc
+        adc ZP_TMP
+        sta ZP_DST_LO
+        bcc xrle_loop
+        inc ZP_DST_HI
+        jmp xrle_loop
+xrle_done:
+        dec ZP_CHUNKS
+        jmp chunk_loop
+xrle_abort:
+        jmp main_loop
+
 ; ============================================================================
 ; UCI Transaction Driver (main loop only)
 ; ============================================================================
@@ -878,19 +1217,42 @@ uci_wait_reset:
         jmp uci_wait_resp
 
 uci_resp_ready:
-        lda UCI_CTRL
-        and #$80                ; DATA_AV
-        beq uci_data_done
+        ; Fast direct-indexed drain into $C300 / $C400 (~18 cycles/byte vs ~34 indirect)
         lda ZP_PKT_PTR_HI
         cmp #$C5                ; cap at $C500 (512 bytes: $C300-$C4FF)
         bcs uci_data_done
-        ldy #$00
+        ldx ZP_PKT_PTR_LO
+        cmp #$C4
+        beq uci_drain_c4
+uci_drain_c3:
+        lda UCI_CTRL
+        and #$80                ; DATA_AV
+        beq uci_drain_c3_done
         lda UCI_RESP
-        sta (ZP_PKT_PTR_LO),y
-        inc ZP_PKT_PTR_LO
-        bne :+
-        inc ZP_PKT_PTR_HI
-:       jmp uci_resp_ready
+        sta RESP_BUF,x
+        inx
+        bne uci_drain_c3
+        stx ZP_PKT_PTR_LO       ; wrapped $C3FF -> $C400
+        lda #$C4
+        sta ZP_PKT_PTR_HI
+        jmp uci_drain_c4
+uci_drain_c3_done:
+        stx ZP_PKT_PTR_LO
+        jmp uci_data_done
+uci_drain_c4:
+        lda UCI_CTRL
+        and #$80                ; DATA_AV
+        beq uci_drain_c4_done
+        lda UCI_RESP
+        sta RESP_BUF + $100,x
+        inx
+        bne uci_drain_c4
+        stx ZP_PKT_PTR_LO       ; hit $C500 cap (512 B)
+        lda #$C5
+        sta ZP_PKT_PTR_HI
+        jmp uci_data_done
+uci_drain_c4_done:
+        stx ZP_PKT_PTR_LO
 uci_data_done:
 
         ; Drain status queue strictly while STAT_AV is set (fw 3.16 rule)

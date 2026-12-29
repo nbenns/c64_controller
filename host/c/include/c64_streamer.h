@@ -20,6 +20,16 @@ extern "C" {
 #define C64_CHUNK_PING        0x05
 #define C64_CHUNK_SPRITE_LIST 0x06
 #define C64_CHUNK_MEM_RLE     0x07
+#define C64_CHUNK_DIGI_PCM    0x08
+#define C64_CHUNK_MEM_SPARSE  0x09
+#define C64_CHUNK_MEM_NIBBLE  0x0A
+#define C64_CHUNK_MEM_XOR_RLE 0x0B
+
+/* Struct for Sparse Single-Byte Memory Write (live delta updates) */
+typedef struct {
+    uint16_t addr;
+    uint8_t val;
+} c64_sparse_entry_t;
 
 /* Sprite list flags */
 #define C64_SPR_FLAG_X_MSB  0x01
@@ -56,6 +66,10 @@ int c64_packet_add_flip(uint8_t *buf, size_t max_len, uint8_t vic_bank, uint8_t 
 int c64_packet_add_raster_list(uint8_t *buf, size_t max_len, uint8_t count, const c64_raster_entry_t *entries);
 int c64_packet_add_sprite_list(uint8_t *buf, size_t max_len, uint8_t count, const c64_sprite_entry_t *entries);
 int c64_packet_add_mem_rle(uint8_t *buf, size_t max_len, uint16_t addr, uint16_t enc_len, const uint8_t *data);
+int c64_packet_add_digi_pcm(uint8_t *buf, size_t max_len, uint8_t count, const uint8_t *samples);
+int c64_packet_add_mem_sparse(uint8_t *buf, size_t max_len, uint8_t count, const c64_sparse_entry_t *entries);
+int c64_packet_add_mem_nibble(uint8_t *buf, size_t max_len, uint16_t addr, uint8_t pair_count, const uint8_t *pairs);
+int c64_packet_add_mem_xor_rle(uint8_t *buf, size_t max_len, uint16_t addr, uint16_t enc_len, const uint8_t *data);
 
 /* Transport API */
 c64_streamer_t* c64_streamer_create(const char *host, uint16_t port);

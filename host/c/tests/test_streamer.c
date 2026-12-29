@@ -100,6 +100,41 @@ int main(void) {
     len = c64_packet_add_mem_rle(buf, sizeof(buf), 0x6000, 0, NULL);
     assert(len == 18 && buf[3] == 2 && buf[13] == C64_CHUNK_MEM_RLE);
 
+    printf("[C Test] Testing c64_packet_add_digi_pcm...\n");
+    const uint8_t pcm_data[3] = { 0x8F, 0x07, 0x4C };
+    len = c64_packet_init(buf, sizeof(buf), 6);
+    assert(len == 4);
+    len = c64_packet_add_digi_pcm(buf, sizeof(buf), 3, pcm_data);
+    assert(len == 4 + 2 + 3 && buf[3] == 1);
+    assert(memcmp(&buf[4], "\x08\x03\x8f\x07\x4c", 5) == 0);
+    len = c64_packet_add_digi_pcm(buf, sizeof(buf), 0, NULL);
+    assert(len == 11 && buf[3] == 2 && buf[9] == C64_CHUNK_DIGI_PCM && buf[10] == 0);
+
+    printf("[C Test] Testing c64_packet_add_mem_sparse...\n");
+    c64_sparse_entry_t sp[2] = { { 0x3005, 0x0A }, { 0xD810, 0x0D } };
+    len = c64_packet_init(buf, sizeof(buf), 7);
+    assert(len == 4);
+    len = c64_packet_add_mem_sparse(buf, sizeof(buf), 2, sp);
+    assert(len == 4 + 2 + 6 && buf[3] == 1);
+    assert(memcmp(&buf[4], "\x09\x02\x05\x30\x0a\x10\xd8\x0d", 8) == 0);
+    assert(c64_packet_add_mem_sparse(buf, sizeof(buf), 168, sp) == -1);
+
+    printf("[C Test] Testing c64_packet_add_mem_nibble...\n");
+    const uint8_t nib[3] = { 0x1A, 0x3C, 0x0F };
+    len = c64_packet_init(buf, sizeof(buf), 8);
+    assert(len == 4);
+    len = c64_packet_add_mem_nibble(buf, sizeof(buf), 0x3000, 3, nib);
+    assert(len == 4 + 4 + 3 && buf[3] == 1);
+    assert(memcmp(&buf[4], "\x0a\x00\x30\x03\x1a\x3c\x0f", 7) == 0);
+
+    printf("[C Test] Testing c64_packet_add_mem_xor_rle...\n");
+    const uint8_t xrle[4] = { 0x83, 0x00, 0x00, 0xFF };
+    len = c64_packet_init(buf, sizeof(buf), 9);
+    assert(len == 4);
+    len = c64_packet_add_mem_xor_rle(buf, sizeof(buf), 0x6000, 4, xrle);
+    assert(len == 4 + 5 + 4 && buf[3] == 1);
+    assert(memcmp(&buf[4], "\x0b\x00\x60\x04\x00\x83\x00\x00\xff", 9) == 0);
+
     printf("[C Test] All host C library serialization tests passed!\n");
     return 0;
 }

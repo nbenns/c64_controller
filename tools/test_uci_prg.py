@@ -19,9 +19,13 @@ from host.streamer import (
     SPR_FLAG_X_MSB,
     build_packet,
     build_sid_registers,
+    chunk_digi_pcm,
     chunk_flip,
+    chunk_mem_nibble,
     chunk_mem_rle,
+    chunk_mem_sparse,
     chunk_mem_write,
+    chunk_mem_xor_rle,
     chunk_ping,
     chunk_raster_list,
     chunk_sid_frame,
@@ -39,6 +43,7 @@ class CPU:
         self.sp = 0xFD
         self.pc = 0x080D
         self.c = self.z = self.i = self.d = self.n = False
+        self.pending_nmi = False
         self.cycles = 0
         self.cpu_port = bytearray([0x2F, 0x37])
 
@@ -94,7 +99,18 @@ class CPU:
         self.z = (v & 0xFF) == 0
         self.n = (v & 0x80) != 0
 
+    def trigger_nmi(self):
+        self.pending_nmi = True
+
     def step(self):
+        if self.pending_nmi:
+            self.pending_nmi = False
+            self.push(self.pc >> 8)
+            self.push(self.pc & 0xFF)
+            status = 0x20 | (0x01 if self.c else 0) | (0x02 if self.z else 0) | (0x04 if self.i else 0) | (0x08 if self.d else 0) | (0x80 if self.n else 0)
+            self.push(status)
+            self.i = True
+            self.pc = self.read(0xFFFA) | (self.read(0xFFFB) << 8)
         irq_req = False
         if self.io:
             if self.io.vic.get("d019", 0) & 0x80: irq_req = True
@@ -154,8 +170,8 @@ class CPU:
             self.write(self.fetch(), self.x)
         elif op == 0x84:  # STY zp
             self.write(self.fetch(), self.y)
-        elif op == 0x69:  # ADC imm
-            imm = self.fetch()
+        elif op == 0x69 or op == 0x65:  # ADC imm / zp
+            imm = self.fetch() if op == 0x69 else self.read(self.fetch())
             s = self.a + imm + (1 if self.c else 0)
             if self.d:
                 lo = (self.a & 0x0F) + (imm & 0x0F) + (1 if self.c else 0)
@@ -204,6 +220,11 @@ class CPU:
             base = self.fetch16(); self.a |= self.read((base + self.y) & 0xFFFF); self.set_nz(self.a)
         elif op == 0x49:  # EOR imm
             self.a ^= self.fetch(); self.set_nz(self.a)
+        elif op == 0x45:  # EOR zp
+            self.a ^= self.read(self.fetch()); self.set_nz(self.a)
+        elif op == 0x51:  # EOR (zp),Y
+            zp = self.fetch(); ptr = self.read(zp) | (self.read((zp + 1) & 0xFF) << 8)
+            self.a ^= self.read((ptr + self.y) & 0xFFFF); self.set_nz(self.a)
         elif op == 0xE6:  # INC zp
             zp = self.fetch(); v = (self.read(zp) + 1) & 0xFF; self.write(zp, v); self.set_nz(v)
         elif op == 0xEE:  # INC abs
@@ -867,6 +888,101 @@ def main():
     assert io.border == 6, "trailing PING after MEM_RLE did not execute"
     assert bytes(cpu.mem[0xA000 : 0xA000 + len(rle_payload)]) == rle_payload, "MEM_RLE decompression mismatch at $A000"
     print("[uci-test] 508 B packet cursor, 480 B MEM_WRITE & MEM_RLE ($6000/$A000): PASSED")
+
+    # Verify DIGI_PCM (0x08): digi-boost setup, CIA2 Timer A NMI hi->lo nibble playback,
+    # $CD00->$C900 wrap-around, and clean stop on count=0.
+    digi_samples = bytes([0x1A, 0x3C, 0xF0, 0x7E])
+    io.uci.incoming.append(build_packet(52, [chunk_digi_pcm(digi_samples), chunk_ping(3)]))
+    for _ in range(200000):
+        cpu.step()
+        if io.border == 3 and uci.state == 0:
+            break
+    assert io.border == 3, "trailing PING after DIGI_PCM did not execute"
+    assert cpu.mem[0x31] == 1, "ZP_DIGI_ON not enabled"
+    assert io.cia2_mask == 0x01, f"CIA2 Timer A NMI not enabled: mask=${io.cia2_mask:02X}"
+    assert cpu.mem[0xD412] == 0x49 and cpu.mem[0xD410] == 0xFF and cpu.mem[0xD411] == 0x0F, "8580 digi-boost not set"
+    assert (cpu.mem[0xDD04] | (cpu.mem[0xDD05] << 8)) == 286, "CIA2 Timer A reload not 286 ($011E)"
+
+    # Trigger 8 NMIs and verify exact hi->lo nibble sequence at $D418
+    played = []
+    for _ in range(8):
+        io.cia2_flag |= 0x01
+        cpu.trigger_nmi()
+        for _ in range(80):
+            cpu.step()
+        played.append(io.sid[0x18])
+    assert played == [0x1, 0xA, 0x3, 0xC, 0xF, 0x0, 0x7, 0xE], f"DIGI_PCM nibble mismatch: {played}"
+
+    # Push 5 x 250 = 1250 bytes (> 1024 B ring) to verify overflow drop + $CD00->$C900 wrap-around
+    for k in range(5):
+        io.uci.incoming.append(build_packet(53 + k, [chunk_digi_pcm(bytes([0x59] * 250))]))
+    for _ in range(1000000):
+        cpu.step()
+        if not io.uci.incoming and uci.state == 0:
+            break
+    for _ in range(40000):
+        cpu.step()
+    tail = cpu.mem[0x2B] | (cpu.mem[0x2C] << 8)
+    head = cpu.mem[0x2D] | (cpu.mem[0x2E] << 8)
+    # Ring holds max 1023 bytes; next(head) must equal tail ($C904 -> head == $C903)
+    assert tail == 0xC904 and head == 0xC903, f"expected full wrapped ring tail=$C904 head=$C903, got ${tail:04X}/${head:04X}"
+    # Advance TAIL across $CCFF -> $C900 wrap boundary via NMI
+    cpu.mem[0x2B] = 0xFF
+    cpu.mem[0x2C] = 0xCC
+    cpu.mem[0x2F] = 0
+    io.cia2_flag |= 0x01
+    cpu.trigger_nmi()
+    for _ in range(120):
+        cpu.step()
+    wrapped_tail = cpu.mem[0x2B] | (cpu.mem[0x2C] << 8)
+    assert wrapped_tail == 0xC900 and io.sid[0x18] == 0x5, f"ring wrap failed: tail=${wrapped_tail:04X} d418={io.sid[0x18]}"
+
+    # Stop digi cleanly with count=0 + trailing PING
+    io.uci.incoming.append(build_packet(60, [chunk_digi_pcm(b""), chunk_ping(5)]))
+    for _ in range(200000):
+        cpu.step()
+        if io.border == 5 and uci.state == 0:
+            break
+    assert io.border == 5 and cpu.mem[0x31] == 0 and io.cia2_mask == 0 and io.sid[0x18] == 0
+    print("[uci-test] DIGI_PCM 4-bit CIA2 NMI, 8580 digi-boost, wrap & stop: PASSED")
+
+    # Verify MEM_SPARSE (0x09) scattered single-byte writes + count=0 + trailing PING
+    sparse_entries = [(0x3000 + i * 37, (0x11 + i * 3) & 0xFF) for i in range(12)]
+    io.uci.incoming.append(build_packet(61, [chunk_mem_sparse(sparse_entries), chunk_mem_sparse([]), chunk_ping(2)]))
+    for _ in range(200000):
+        cpu.step()
+        if io.border == 2 and uci.state == 0:
+            break
+    assert io.border == 2, "trailing PING after MEM_SPARSE did not execute"
+    for addr, val in sparse_entries:
+        assert cpu.mem[addr] == val, f"MEM_SPARSE failed at ${addr:04X}"
+    print("[uci-test] MEM_SPARSE (0x09) scattered delta writes: PASSED")
+
+    # Verify MEM_NIBBLE (0x0A) unpacks 4-bit pairs into consecutive RAM bytes
+    nib_vals = bytes([i & 0x0F for i in range(40)])
+    io.uci.incoming.append(build_packet(62, [chunk_mem_nibble(0x32F0, nib_vals), chunk_ping(4)]))
+    for _ in range(200000):
+        cpu.step()
+        if io.border == 4 and uci.state == 0:
+            break
+    assert io.border == 4, "trailing PING after MEM_NIBBLE did not execute"
+    assert bytes(cpu.mem[0x32F0 : 0x32F0 + len(nib_vals)]) == nib_vals, "MEM_NIBBLE unpack mismatch"
+    print("[uci-test] MEM_NIBBLE (0x0A) 4-bit packed screen/color writes: PASSED")
+
+    # Verify MEM_XOR_RLE (0x0B): O(1) zero-skip, non-zero run XOR, literal XOR & page crossing
+    base = 0x60F0
+    orig = bytes([(i * 13 + 7) & 0xFF for i in range(300)])
+    delta = b"\x00" * 129 + b"\xFF" * 10 + b"\x01\x00\x55" + b"\x00" * 150 + b"\xAA\x55\x00\x00\x00\x00\x00\x0F"
+    expected_xor = bytes(a ^ b for a, b in zip(orig, delta))
+    cpu.mem[base : base + len(orig)] = orig
+    io.uci.incoming.append(build_packet(63, [chunk_mem_xor_rle(base, delta), chunk_ping(7)]))
+    for _ in range(300000):
+        cpu.step()
+        if io.border == 7 and uci.state == 0:
+            break
+    assert io.border == 7, "trailing PING after MEM_XOR_RLE did not execute"
+    assert bytes(cpu.mem[base : base + len(orig)]) == expected_xor, "MEM_XOR_RLE mismatch across page boundary"
+    print("[uci-test] MEM_XOR_RLE (0x0B) O(1) zero-skip & in-place XOR: PASSED")
     print(f"[uci-test] Executed {cpu.cycles} 6502 cycles against spec-faithful UCI model. ALL PASSED!")
 
     # Older firmware without OPEN_UDP_LOCAL should fall back to OPEN_UDP ($03 $08)
