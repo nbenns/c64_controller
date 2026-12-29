@@ -176,7 +176,7 @@ def build_bitmap_packets(
     start_seq: int = 0,
     clear_overlays: bool = False,
 ) -> tuple[list[bytes], int]:
-    """Build complete <= 508 B UDP packet burst for one hires or Koala bitmap frame."""
+    """Build complete <= MAX_UCI_PACKET_BYTES UDP packet burst for one hires or Koala bitmap frame."""
     vic_bank, scr_addr, bmp_addr = BITMAP_BANKS[bank_idx & 1]
     pkts: list[bytes] = []
     seq = start_seq

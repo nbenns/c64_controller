@@ -15,7 +15,7 @@
 | `$C000`–`$C0FF` | 256 B | **SID Audio Ring Buffer** (page-aligned, 10×25 B lock-free SPSC slots) |
 | `$C100`–`$C1FF` | 256 B | **Raster Split Table (Back Buffer)** (`count:u8` + up to 80 `[line, reg_lo, val]`) |
 | `$C200`–`$C2FF` | 256 B | **Raster Split Table (Front Buffer)** (swapped from `$C100` on vblank) |
-| `$C300`–`$C4FF` | 512 B | **UDP Packet Receive Buffer** (`READ_SOCKET` max 508 B + 2 B length prefix) |
+| `$C300`–`$C4FF` | 512 B | **UCI Control Response Buffer** (startup `IDENTIFY`/`OPEN_UDP*`, REU header/audio scratch; `READ_SOCKET` is zero-copy) |
 | `$C500`–`$C51F` | 32 B | **UCI Status String Buffer** (NUL-terminated ASCII, e.g. `00,OK`, `02,NO DATA`) |
 | `$C600`–`$C61F` | 32 B | **UCI Command Construction Buffer** |
 | `$C700`–`$C7FF` | 256 B | **Sprite Multiplex Table (Back Buffer)** (`count:u8` + up to 48 `[x_lo, y, ptr, color, flags]`) |

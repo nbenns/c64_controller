@@ -45,7 +45,6 @@ import ftplib
 import math
 import os
 import shutil
-import socket
 import struct
 import subprocess
 import sys

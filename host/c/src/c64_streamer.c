@@ -381,8 +381,10 @@ int c64_packet_add_reu_play(uint8_t *buf, size_t max_len, uint8_t cmd) {
     return c64_writer_add_reu_play(&w, cmd);
 }
 
-c64_streamer_t* c64_streamer_create(const char *host, uint16_t port) {
-    c64_streamer_t *st = (c64_streamer_t *)calloc(1, sizeof(c64_streamer_t));
+c64_streamer_t* c64_streamer_create_ex(const char *host, uint16_t port, uint16_t local_port) {
+    c64_streamer_t *st;
+    if (!host) return NULL;
+    st = (c64_streamer_t *)calloc(1, sizeof(c64_streamer_t));
     if (!st) return NULL;
 
 #if defined(_WIN32)
@@ -396,7 +398,19 @@ c64_streamer_t* c64_streamer_create(const char *host, uint16_t port) {
         return NULL;
     }
 
-    /* Ultimate II+ UCI UDP sockets filter by remote source port: send from 6400. */
+    st->target_addr.sin_family = AF_INET;
+    st->target_addr.sin_port = htons(port);
+    if (inet_pton(AF_INET, host, &st->target_addr.sin_addr) != 1) {
+#if defined(_WIN32)
+        closesocket(st->sock);
+#else
+        close(st->sock);
+#endif
+        free(st);
+        return NULL;
+    }
+
+    /* Ultimate II+ UCI UDP sockets filter by remote source port (default 6400). */
     {
         int reuse = 1;
         struct sockaddr_in local_addr;
@@ -404,13 +418,17 @@ c64_streamer_t* c64_streamer_create(const char *host, uint16_t port) {
         memset(&local_addr, 0, sizeof(local_addr));
         local_addr.sin_family = AF_INET;
         local_addr.sin_addr.s_addr = htonl(INADDR_ANY);
-        local_addr.sin_port = htons(6400);
-        (void)bind(st->sock, (struct sockaddr *)&local_addr, sizeof(local_addr));
+        local_addr.sin_port = htons(local_port);
+        if (bind(st->sock, (struct sockaddr *)&local_addr, sizeof(local_addr)) != 0) {
+#if defined(_WIN32)
+            closesocket(st->sock);
+#else
+            close(st->sock);
+#endif
+            free(st);
+            return NULL;
+        }
     }
-
-    st->target_addr.sin_family = AF_INET;
-    st->target_addr.sin_port = htons(port);
-    inet_pton(AF_INET, host, &st->target_addr.sin_addr);
 
 #if defined(_WIN32)
     {
@@ -425,6 +443,10 @@ c64_streamer_t* c64_streamer_create(const char *host, uint16_t port) {
 #endif
 
     return st;
+}
+
+c64_streamer_t* c64_streamer_create(const char *host, uint16_t port) {
+    return c64_streamer_create_ex(host, port, 6400);
 }
 
 void c64_streamer_destroy(c64_streamer_t *streamer) {

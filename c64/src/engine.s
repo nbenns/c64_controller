@@ -381,7 +381,7 @@ socket_ready:
         cli
 
 ; ============================================================================
-; Main Loop: Poll READ_SOCKET ($03 $10 <handle> $FC $01 — max 508 B)
+; Main Loop: Poll READ_SOCKET ($03 $10 <handle> $78 $05 — max 1400 B, zero-copy)
 ;   - Burst-drain mode skips idle delay & redundant status redraw on 00,OK.
 ;   - Full 16-bit cursor parses datagrams across $C300-$C4FF.
 ; ============================================================================

@@ -107,6 +107,7 @@ int c64_pack_u8_to_digi4(const uint8_t *pcm_u8, size_t sample_count, float gain,
 
 /* Transport API */
 c64_streamer_t* c64_streamer_create(const char *host, uint16_t port);
+c64_streamer_t* c64_streamer_create_ex(const char *host, uint16_t port, uint16_t local_port);
 void c64_streamer_destroy(c64_streamer_t *streamer);
 int c64_streamer_send_packet(c64_streamer_t *streamer, const uint8_t *buf, size_t len);
 /* Firmware < 3.16 fallback: read a queued C64U-HELLO and return its source port in *port.

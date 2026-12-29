@@ -1,0 +1,20 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: sudo apt-get update && sudo apt-get install -y gcc make cc65 python3 python3-pil
+      - name: Build & test C ABI, C64 PRG, consistency, integration, and 6502 UCI/REU model
+        run: |
+          make all
+          python3 tools/check_consistency.py
+          python3 tools/test_uci_prg.py
+          python3 -m host.tests.test_integration

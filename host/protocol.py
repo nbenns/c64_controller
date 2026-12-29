@@ -7,6 +7,14 @@ import struct
 SID_CLOCK_PAL = 985248.0
 SID_CLOCK_NTSC = 1022727.0
 
+class _C64PacketWriter(ctypes.Structure):
+    _fields_ = [
+        ("buf", ctypes.c_void_p),
+        ("max_len", ctypes.c_size_t),
+        ("len", ctypes.c_size_t),
+    ]
+
+
 class _C64RasterEntry(ctypes.Structure):
     _fields_ = [("line", ctypes.c_uint8), ("reg_lo", ctypes.c_uint8), ("val", ctypes.c_uint8)]
 
@@ -77,6 +85,35 @@ def _configure_c64_lib(lib: ctypes.CDLL) -> None:
     lib.c64_rle_encode.restype = ctypes.c_int
     lib.c64_pack_u8_to_digi4.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_float, ctypes.c_void_p, ctypes.c_size_t]
     lib.c64_pack_u8_to_digi4.restype = ctypes.c_int
+    wp = ctypes.POINTER(_C64PacketWriter)
+    lib.c64_writer_init.argtypes = [wp, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint8]
+    lib.c64_writer_init.restype = ctypes.c_int
+    lib.c64_writer_add_ping.argtypes = [wp, ctypes.c_uint8]
+    lib.c64_writer_add_ping.restype = ctypes.c_int
+    lib.c64_writer_add_sid_frame.argtypes = [wp, ctypes.c_void_p]
+    lib.c64_writer_add_sid_frame.restype = ctypes.c_int
+    lib.c64_writer_add_mem_write.argtypes = [wp, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_void_p]
+    lib.c64_writer_add_mem_write.restype = ctypes.c_int
+    lib.c64_writer_add_flip.argtypes = [wp, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8]
+    lib.c64_writer_add_flip.restype = ctypes.c_int
+    lib.c64_writer_add_raster_list.argtypes = [wp, ctypes.c_uint8, ctypes.POINTER(_C64RasterEntry)]
+    lib.c64_writer_add_raster_list.restype = ctypes.c_int
+    lib.c64_writer_add_sprite_list.argtypes = [wp, ctypes.c_uint8, ctypes.POINTER(_C64SpriteEntry)]
+    lib.c64_writer_add_sprite_list.restype = ctypes.c_int
+    lib.c64_writer_add_mem_rle.argtypes = [wp, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_void_p]
+    lib.c64_writer_add_mem_rle.restype = ctypes.c_int
+    lib.c64_writer_add_digi_pcm.argtypes = [wp, ctypes.c_uint8, ctypes.c_void_p]
+    lib.c64_writer_add_digi_pcm.restype = ctypes.c_int
+    lib.c64_writer_add_mem_sparse.argtypes = [wp, ctypes.c_uint8, ctypes.POINTER(_C64SparseEntry)]
+    lib.c64_writer_add_mem_sparse.restype = ctypes.c_int
+    lib.c64_writer_add_mem_nibble.argtypes = [wp, ctypes.c_uint16, ctypes.c_uint8, ctypes.c_void_p]
+    lib.c64_writer_add_mem_nibble.restype = ctypes.c_int
+    lib.c64_writer_add_mem_xor_rle.argtypes = [wp, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_void_p]
+    lib.c64_writer_add_mem_xor_rle.restype = ctypes.c_int
+    lib.c64_writer_add_ack_req.argtypes = [wp, ctypes.c_uint8]
+    lib.c64_writer_add_ack_req.restype = ctypes.c_int
+    lib.c64_writer_add_reu_play.argtypes = [wp, ctypes.c_uint8]
+    lib.c64_writer_add_reu_play.restype = ctypes.c_int
 
 
 LIB_PATH = os.path.join(os.path.dirname(__file__), "c", "libc64streamer.so")
@@ -132,27 +169,29 @@ SPRITE_TEST_COLORS = [1, 3, 14, 7, 10, 13, 4, 15]
 
 
 def build_packet(seq: int, chunks: list[bytes]) -> bytes:
-    """Build packed datagram via libc64streamer.so (magic=0xC6, version=0x01, seq, chunk_count)."""
+    """Build packed datagram via O(1) libc64streamer.so c64_packet_writer_t."""
     total = 4 + sum(len(c) for c in chunks)
     buf = ctypes.create_string_buffer(max(total, 4))
-    n = c64_lib.c64_packet_init(buf, len(buf), seq & 0xFF)
+    w = _C64PacketWriter()
+    wr = ctypes.byref(w)
+    n = c64_lib.c64_writer_init(wr, buf, len(buf), seq & 0xFF)
     if n < 0:
-        raise RuntimeError("c64_packet_init failed")
+        raise RuntimeError("c64_writer_init failed")
     for chunk in chunks:
         if not chunk:
             raise ValueError("Empty chunk")
         cid = chunk[0]
         if cid == CHUNK_PING and len(chunk) == 2:
-            n = c64_lib.c64_packet_add_ping(buf, len(buf), chunk[1])
+            n = c64_lib.c64_writer_add_ping(wr, chunk[1])
         elif cid == CHUNK_SID_FRAME and len(chunk) == 26:
-            n = c64_lib.c64_packet_add_sid_frame(buf, len(buf), chunk[1:])
+            n = c64_lib.c64_writer_add_sid_frame(wr, chunk[1:])
         elif cid == CHUNK_MEM_WRITE and len(chunk) >= 5:
             addr, data_len = struct.unpack("<HH", chunk[1:5])
             if len(chunk) != 5 + data_len:
                 raise ValueError(f"MEM_WRITE length mismatch: expected {5 + data_len}, got {len(chunk)}")
-            n = c64_lib.c64_packet_add_mem_write(buf, len(buf), addr, data_len, chunk[5:] if data_len else None)
+            n = c64_lib.c64_writer_add_mem_write(wr, addr, data_len, chunk[5:] if data_len else None)
         elif cid == CHUNK_FLIP and len(chunk) == 5:
-            n = c64_lib.c64_packet_add_flip(buf, len(buf), chunk[1], chunk[2], chunk[3], chunk[4])
+            n = c64_lib.c64_writer_add_flip(wr, chunk[1], chunk[2], chunk[3], chunk[4])
         elif cid == CHUNK_RASTER_LIST and len(chunk) >= 2:
             count = chunk[1]
             if len(chunk) != 2 + count * 3:
@@ -161,9 +200,9 @@ def build_packet(seq: int, chunks: list[bytes]) -> bytes:
                 arr = (_C64RasterEntry * count)()
                 for i in range(count):
                     arr[i] = _C64RasterEntry(chunk[2 + i * 3], chunk[3 + i * 3], chunk[4 + i * 3])
-                n = c64_lib.c64_packet_add_raster_list(buf, len(buf), count, arr)
+                n = c64_lib.c64_writer_add_raster_list(wr, count, arr)
             else:
-                n = c64_lib.c64_packet_add_raster_list(buf, len(buf), 0, None)
+                n = c64_lib.c64_writer_add_raster_list(wr, 0, None)
         elif cid == CHUNK_SPRITE_LIST and len(chunk) >= 2:
             count = chunk[1]
             if len(chunk) != 2 + count * 5:
@@ -173,19 +212,19 @@ def build_packet(seq: int, chunks: list[bytes]) -> bytes:
                 for i in range(count):
                     b = 2 + i * 5
                     arr[i] = _C64SpriteEntry(chunk[b], chunk[b + 1], chunk[b + 2], chunk[b + 3], chunk[b + 4])
-                n = c64_lib.c64_packet_add_sprite_list(buf, len(buf), count, arr)
+                n = c64_lib.c64_writer_add_sprite_list(wr, count, arr)
             else:
-                n = c64_lib.c64_packet_add_sprite_list(buf, len(buf), 0, None)
+                n = c64_lib.c64_writer_add_sprite_list(wr, 0, None)
         elif cid == CHUNK_MEM_RLE and len(chunk) >= 5:
             addr, enc_len = struct.unpack("<HH", chunk[1:5])
             if len(chunk) != 5 + enc_len:
                 raise ValueError(f"MEM_RLE length mismatch: expected {5 + enc_len}, got {len(chunk)}")
-            n = c64_lib.c64_packet_add_mem_rle(buf, len(buf), addr, enc_len, chunk[5:] if enc_len else None)
+            n = c64_lib.c64_writer_add_mem_rle(wr, addr, enc_len, chunk[5:] if enc_len else None)
         elif cid == CHUNK_DIGI_PCM and len(chunk) >= 2:
             count = chunk[1]
             if len(chunk) != 2 + count:
                 raise ValueError(f"DIGI_PCM length mismatch: expected {2 + count}, got {len(chunk)}")
-            n = c64_lib.c64_packet_add_digi_pcm(buf, len(buf), count, chunk[2:] if count else None)
+            n = c64_lib.c64_writer_add_digi_pcm(wr, count, chunk[2:] if count else None)
         elif cid == CHUNK_MEM_SPARSE and len(chunk) >= 2:
             count = chunk[1]
             if len(chunk) != 2 + count * 3:
@@ -195,23 +234,23 @@ def build_packet(seq: int, chunks: list[bytes]) -> bytes:
                 for i in range(count):
                     b = 2 + i * 3
                     arr[i] = _C64SparseEntry(chunk[b] | (chunk[b + 1] << 8), chunk[b + 2])
-                n = c64_lib.c64_packet_add_mem_sparse(buf, len(buf), count, arr)
+                n = c64_lib.c64_writer_add_mem_sparse(wr, count, arr)
             else:
-                n = c64_lib.c64_packet_add_mem_sparse(buf, len(buf), 0, None)
+                n = c64_lib.c64_writer_add_mem_sparse(wr, 0, None)
         elif cid == CHUNK_MEM_NIBBLE and len(chunk) >= 4:
             addr, pair_count = struct.unpack("<HB", chunk[1:4])
             if len(chunk) != 4 + pair_count:
                 raise ValueError(f"MEM_NIBBLE length mismatch: expected {4 + pair_count}, got {len(chunk)}")
-            n = c64_lib.c64_packet_add_mem_nibble(buf, len(buf), addr, pair_count, chunk[4:] if pair_count else None)
+            n = c64_lib.c64_writer_add_mem_nibble(wr, addr, pair_count, chunk[4:] if pair_count else None)
         elif cid == CHUNK_MEM_XOR_RLE and len(chunk) >= 5:
             addr, enc_len = struct.unpack("<HH", chunk[1:5])
             if len(chunk) != 5 + enc_len:
                 raise ValueError(f"MEM_XOR_RLE length mismatch: expected {5 + enc_len}, got {len(chunk)}")
-            n = c64_lib.c64_packet_add_mem_xor_rle(buf, len(buf), addr, enc_len, chunk[5:] if enc_len else None)
+            n = c64_lib.c64_writer_add_mem_xor_rle(wr, addr, enc_len, chunk[5:] if enc_len else None)
         elif cid == CHUNK_ACK_REQ and len(chunk) == 2:
-            n = c64_lib.c64_packet_add_ack_req(buf, len(buf), chunk[1])
+            n = c64_lib.c64_writer_add_ack_req(wr, chunk[1])
         elif cid == CHUNK_REU_PLAY and len(chunk) == 2:
-            n = c64_lib.c64_packet_add_reu_play(buf, len(buf), chunk[1])
+            n = c64_lib.c64_writer_add_reu_play(wr, chunk[1])
         else:
             raise ValueError(f"Unsupported chunk id=0x{cid:02X} len={len(chunk)}")
         if n < 0:

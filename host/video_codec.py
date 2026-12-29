@@ -36,14 +36,6 @@ HIRES_D018 = 0x08           # Bank 1: screen $4000, bitmap $6000
 HIRES_D011 = 0x3B
 IDLE_D018, IDLE_D016, IDLE_D011 = 0x14, 0x08, 0x1B
 
-# 4x4 Bayer ordered dither matrix (0..240)
-BAYER_4X4 = (
-    (0, 128, 32, 160),
-    (192, 64, 224, 96),
-    (48, 176, 16, 144),
-    (240, 112, 208, 80),
-)
-
 
 def build_quarter_charset() -> bytes:
     """Build 16-char (128 B) 2x2 subpixel quadrant charset (chars 0..15).
@@ -250,7 +242,7 @@ def build_xor_rle_chunks(
     xor_total = 0
     pos = first
     while pos < last:
-        # Greedily grow raw slice while RLE-encoded delta fits in one 508 B packet
+        # Greedily grow raw slice while RLE-encoded delta fits in one datagram
         step = min(last - pos, max_payload)
         enc = rle_encode(delta[pos : pos + step])
         if len(enc) <= max_payload:
@@ -473,7 +465,7 @@ def build_delta_chunks(
 
 
 def pack_chunks_to_packets(chunks: list[bytes], seq: int, leading_chunk: bytes | None = None) -> tuple[list[bytes], int]:
-    """Pack variable-sized chunks into <= 508 B UDP datagrams, optionally leading with DIGI_PCM."""
+    """Pack variable-sized chunks into <= MAX_UCI_PACKET_BYTES UDP datagrams, optionally leading with DIGI_PCM."""
     pkts: list[bytes] = []
     cur: list[bytes] = []
     cur_size = 4
@@ -502,7 +494,7 @@ def build_delta_packets(
     max_packets: int = 8,
     min_gap: int = 6,
 ) -> tuple[list[bytes], int, bytes]:
-    """Convenience wrapper returning packed <= 508 B delta packets."""
+    """Convenience wrapper returning packed <= MAX_UCI_PACKET_BYTES delta packets."""
     chunks, eff, _, _ = build_delta_chunks(base_addr, new_data, prev_data, max_bytes=max_packets * 490, min_gap=min_gap)
     pkts, seq = pack_chunks_to_packets(chunks, seq)
     return pkts[:max_packets], seq, eff

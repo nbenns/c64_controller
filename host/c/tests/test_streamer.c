@@ -174,6 +174,7 @@ int main(void) {
     assert(memcmp(wbuf, "\xc6\x01\x07\x03\x05\x12\x0c\x34\x0d\x02", 10) == 0);
 
     printf("[C Test] Testing c64_streamer_poll_replies over UDP loopback...\n");
+    assert(c64_streamer_create("not-an-ip", 6400) == NULL);
     c64_streamer_t *st = c64_streamer_create("127.0.0.1", 6400);
     assert(st != NULL);
     int tx = socket(AF_INET, SOCK_DGRAM, 0);

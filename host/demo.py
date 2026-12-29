@@ -19,7 +19,6 @@ Run self-tests (no hardware needed):
 import argparse
 import math
 import os
-import socket
 import struct
 import sys
 import time

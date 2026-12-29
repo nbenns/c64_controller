@@ -48,9 +48,31 @@ python3 host/demo.py --test
 python3 host/bitmap.py --test
 python3 host/av_stream.py --test
 python3 host/movie.py --test
+python3 -m host.client --test
+python3 tools/check_consistency.py
 python3 tools/test_uci_prg.py
 python3 -m host.tests.test_integration
 ```
+
+Install as an editable package (optional — removes any `sys.path` boilerplate in external scripts):
+```bash
+pip install -e .             # or: pip install -e ".[images]" for Pillow
+```
+
+### Module Layout
+- **`c64/src/`:** Modular `ca65` receiver — `engine.s` (boot/main loop), `zp.inc`, `chunks.inc` (`0x01`–`0x0C` + `nmi_digi`), `reu.inc` (`0x0D`), `uci.inc`, `irq.inc`, `diag.inc`, `ui.inc`.
+- **`host/c/`:** Zero-heap C99 ABI library (`libc64streamer.so`) with `O(1)` `c64_packet_writer_t`, `c64_rle_encode`, `c64_pack_u8_to_digi4`, and `c64_streamer_create_ex` / `c64_streamer_poll_replies`.
+- **Shared Python modules:** `host/protocol.py` (`ctypes` bindings), `host/transport.py` (`UdpClient`), `host/decoder.py` (shared chunk decoder), `host/palette.py` (Pepto palette & Koala/Hires encoders), `host/video_codec.py` (live codecs & charsets), **`host/client.py`** (`C64Session` high-level SDK).
+- **Example `C64Session` controller:**
+  ```python
+  from host.client import C64Session
+
+  with C64Session("10.0.0.34", ntsc=True) as c64:
+      c64.ping(3)
+      c64.set_copper_bars(4, border_only=True)
+      c64.show_image("logo.png", mode="koala")
+  # Automatically stops digi/REU and restores the Bank 0 status screen on exit
+  ```
 
 ### 3. Discover & Deploy to Ultimate II+
 ```bash
