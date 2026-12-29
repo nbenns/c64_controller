@@ -75,9 +75,7 @@ Host protocol generation is implemented in a portable C library (`host/c/include
 
 ---
 
-## Saved Polish Tasks (Backlog)
-- **Stabilize copper bar right-edge bend (`irq_raster` in `c64/src/engine.s`):**
-  - Cause: 0–7 cycle instruction jitter + 7-cycle IRQ entry + ~45–55 cycle dispatch pushes `sta $D000,y` into the right border / next scanline (65 cycles/line NTSC, 63 PAL), exacerbated by badlines.
-  - Options: trigger splits 1 line early (`line - 1`) to land writes inside horizontal blanking, or add a classic double-IRQ stabilizer for cycle-exact razor-flat bars.
-- **3-stripe gradient option for `7–8` non-`--border-only` copper bars (`host/streamer.py`):** avoids hitting the 80-entry `RASTER_LIST` cap when both `$D020` and `$D021` are animated simultaneously.
-- **Higher-rate REU movie audio (`host/movie.py`):** expose `--audio-rate` (up to ~6 kHz / ~150 B per frame at 20 fps) inside the 220 B per-frame audio slot.
+## Completed Polish Tasks
+- **Hblank-aligned copper bar splits (`schedule_next_irq` in `c64/src/engine.s`):** Arms `RASTER_LIST` splits 1 scanline early (`line - 1`, clamped at 0) so `sta $D000,y` lands inside horizontal blanking right before the target scanline (eliminating the right-edge bend without extra scanlines or jitter-loop overhead).
+- **Auto 3-stripe gradient for `7–8` non-`--border-only` copper bars (`host/streamer.py`):** Uses 3-stripe 15 px bars (`step = 5`) for `bars >= 7` so all 8 bars fit well under the 80-entry `RASTER_LIST` cap with zero truncation; also exposed `--copper-stripes {auto,3,5,7}`.
+- **Higher-rate REU movie audio (`host/movie.py`):** Exposed `--audio-rate` (`1500..8000` Hz, default `3600`, auto-capped to the 220 B/frame slot) with adaptive anti-aliasing low-pass cutoff (`min(3400, 0.44 * rate)`).

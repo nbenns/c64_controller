@@ -2321,16 +2321,28 @@ irq_r_exit:
         pla
         rti
 
-; Schedule earliest of ZP_SPLIT_LINE and ZP_MUX_LINE (< $FA), else vblank ($FA)
+; Schedule earliest of ZP_SPLIT_LINE and ZP_MUX_LINE (< $FA), else vblank ($FA).
+; RASTER_LIST splits arm $D012 one scanline early (line - 1) so sta $D000,y lands
+; inside horizontal blanking right before the target scanline (eliminates right-edge bend).
 schedule_next_irq:
         lda ZP_SPLIT_LINE
         cmp ZP_MUX_LINE
-        bcc sched_got_line
+        bcc sched_got_split
+        beq sched_got_split
         lda ZP_MUX_LINE
-sched_got_line:
         sta ZP_CUR_LINE
         cmp #$FA                ; >= 250 (incl. $FF) -> re-arm vblank
         bcs sched_vblank
+        jmp sched_arm_raster
+sched_got_split:
+        sta ZP_CUR_LINE
+        cmp #$FA                ; >= 250 (incl. $FF) -> re-arm vblank
+        bcs sched_vblank
+        sec                     ; arm 1 line early for hblank-aligned color splits
+        sbc #$01
+        bcs sched_arm_raster
+        lda #$00
+sched_arm_raster:
         sta $D012
         lda $D011
         and #$7F

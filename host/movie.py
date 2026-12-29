@@ -173,6 +173,7 @@ def encode_movie_from_file(
     dither: bool,
     mono: bool = False,
     crop_43: bool = False,
+    audio_rate: int = 3600,
 ) -> int:
     """Convert any video file into a packed 'C64M' .reu movie using ffmpeg + Pillow."""
     if not shutil.which("ffmpeg"):
@@ -192,14 +193,15 @@ def encode_movie_from_file(
     aud_rate = 0
     aud_raw = b""
     if with_audio:
-        target_rate = 3600
+        target_rate = max(1500, min(8000, audio_rate))
         aud_bytes = min(MAX_AUDIO_BYTES, max(1, int(round((target_rate / actual_fps) / 2.0))))
         aud_rate = int(round(aud_bytes * 2 * actual_fps))
         aud_reload = int(round(clock / aud_rate))
+        lp_hz = min(3400, int(aud_rate * 0.44))
         a_cmd = [
             "ffmpeg", "-loglevel", "error", "-i", path,
             "-t", f"{target_frames / actual_fps:.3f}",
-            "-af", "highpass=f=120,lowpass=f=1600,dynaudnorm=f=100:g=7,volume=1.5",
+            "-af", f"highpass=f=120,lowpass=f={lp_hz},dynaudnorm=f=100:g=7,volume=1.5",
             "-ac", "1", "-ar", str(aud_rate), "-f", "u8", "-",
         ]
         res = subprocess.run(a_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -283,6 +285,7 @@ def encode_demo_movie(
     ntsc: bool,
     reu_mb: int,
     with_audio: bool,
+    audio_rate: int = 3600,
 ) -> int:
     """Generate a built-in procedural 3D plasma-tunnel REU movie."""
     screen_hz = 60 if ntsc else 50
@@ -291,7 +294,8 @@ def encode_demo_movie(
     max_frames = (reu_mb * 1024 * 1024 - HEADER_SIZE) // FRAME_SIZE
     count = min(max_frames, max(1, int(duration * actual_fps)))
     clock = SID_CLOCK_NTSC if ntsc else SID_CLOCK_PAL
-    aud_bytes = min(MAX_AUDIO_BYTES, max(1, int(round((3600 / actual_fps) / 2.0)))) if with_audio else 0
+    target_rate = max(1500, min(8000, audio_rate))
+    aud_bytes = min(MAX_AUDIO_BYTES, max(1, int(round((target_rate / actual_fps) / 2.0)))) if with_audio else 0
     aud_rate = int(round(aud_bytes * 2 * actual_fps)) if aud_bytes else 3600
     aud_reload = int(round(clock / aud_rate))
 
@@ -345,6 +349,13 @@ def run_self_tests() -> None:
         assert f_count == 15 and 280 <= reload_val <= 290
         f0 = data[HEADER_SIZE : HEADER_SIZE + FRAME_SIZE]
         assert f0[0x2712] == aud_len
+    # Verify higher-rate 6000 Hz audio option (150 B/frame @ 20 fps)
+    with tempfile.NamedTemporaryFile(suffix=".reu") as tmp:
+        n = encode_demo_movie(tmp.name, mode="koala", duration=0.25, fps=20, ntsc=True, reu_mb=16, with_audio=True, audio_rate=6000)
+        hdr = open(tmp.name, "rb").read(16)
+        assert n == 5 and hdr[7] == 150
+        _, rel = struct.unpack_from("<HH", hdr, 8)
+        assert rel == round(SID_CLOCK_NTSC / 6000), f"unexpected 6000 Hz reload: {rel}"
     print("[movie-test] All REU movie encoder self-tests PASSED!")
 
 
@@ -359,6 +370,8 @@ def main() -> None:
     parser.add_argument("--reu-mb", type=int, default=16, help="REU size in MB (default: 16)")
     parser.add_argument("--ntsc", action="store_true", help="NTSC timing (60 Hz); default PAL (50 Hz)")
     parser.add_argument("--no-audio", action="store_true", help="Encode video without digi audio")
+    parser.add_argument("--audio-rate", type=int, default=3600,
+                        help="Target 4-bit digi audio rate in Hz (1500..8000, default: 3600; auto-capped to 220 B/frame)")
     parser.add_argument("--no-dither", action="store_true", help="Disable dithering")
     parser.add_argument("--mono", action="store_true", help="Clean monochrome white-on-black hires (best for B&W films)")
     parser.add_argument("--crop-43", action="store_true", help="Center-crop source video to 4:3 (removes pillarboxes)")
@@ -388,13 +401,13 @@ def main() -> None:
         n = encode_movie_from_file(
             args.input, args.output, args.mode, args.duration, args.fps,
             args.ntsc, args.reu_mb, not args.no_audio, not args.no_dither,
-            mono=args.mono, crop_43=args.crop_43,
+            mono=args.mono, crop_43=args.crop_43, audio_rate=args.audio_rate,
         )
     else:
         print(f"[movie] Generating procedural demo -> {args.output} ({args.mode}, target {args.fps} fps)...")
         n = encode_demo_movie(
             args.output, args.mode, args.duration, args.fps,
-            args.ntsc, args.reu_mb, not args.no_audio,
+            args.ntsc, args.reu_mb, not args.no_audio, audio_rate=args.audio_rate,
         )
     size = os.path.getsize(args.output)
     print(f"[movie] Wrote {n} frames ({size:,} bytes) to {args.output}")

@@ -728,21 +728,21 @@ def main():
             break
     assert io.border == 1, "trailing PING after RASTER_LIST did not execute"
     assert cpu.mem[0xC100] == 4 and cpu.mem[0xC200] == 0, "RASTER_LIST did not stage to back buffer $C100"
-    # Vblank swaps $C100 -> $C200 and arms irq_split at line 100
+    # Vblank swaps $C100 -> $C200 and arms irq_raster 1 line early (99) for hblank-aligned line 100
     io.vic["d019"] = io.vic.get("d019", 0) | 0x81
     for _ in range(300):
         cpu.step()
-        if io.vic.get("d012") == 100:
+        if io.vic.get("d012") == 99:
             break
-    assert cpu.mem[0xC200] == 4 and io.vic.get("d012") == 100, f"vblank did not arm line 100: {io.vic}"
-    # Fire line 100 -> must coalesce BOTH border=2 and bg0=6, and arm line 180
+    assert cpu.mem[0xC200] == 4 and io.vic.get("d012") == 99, f"vblank did not arm line 99 (100-1): {io.vic}"
+    # Fire line 99 -> must coalesce BOTH border=2 and bg0=6, and arm line 179 (180-1)
     io.vic["d019"] = io.vic.get("d019", 0) | 0x81
     for _ in range(300):
         cpu.step()
-        if io.vic.get("d012") == 180:
+        if io.vic.get("d012") == 179:
             break
     assert io.border == 2 and io.bg0 == 6, f"same-line split failed: border={io.border} bg0={io.bg0}"
-    assert io.vic.get("d012") == 180, f"did not arm line 180: {io.vic}"
+    assert io.vic.get("d012") == 179, f"did not arm line 179 (180-1): {io.vic}"
     # Fire line 180 -> border=5, ignore reg_lo=$35, re-arm vblank at line 250 ($FA)
     cpu.mem[0xD035] = 0xAA
     io.vic["d019"] = io.vic.get("d019", 0) | 0x81
@@ -798,11 +798,11 @@ def main():
     assert cpu.mem[0xC700] == 12 and cpu.mem[0xC800] == 0, "SPRITE_LIST did not stage to $C700"
     assert cpu.mem[0xD015] == 0, "SPRITE_LIST wrote $D015 outside vblank IRQ"
 
-    # Vblank: FLIP to $3000, swap $C700->$C800, load sprites 0..7, arm irq_raster at line 120
+    # Vblank: FLIP to $3000, swap $C700->$C800, load sprites 0..7, arm irq_raster at line 119 (120-1 hblank)
     io.vic["d019"] = io.vic.get("d019", 0) | 0x81
     for _ in range(4000):
         cpu.step()
-        if io.vic.get("d012") == 120:
+        if io.vic.get("d012") == 119:
             break
     assert cpu.mem[0xC800] == 12, "vblank did not swap $C700 -> $C800"
     assert io.vic.get("d018") == 0xC4, "vblank did not apply FLIP to $3000"
@@ -817,7 +817,7 @@ def main():
         assert cpu.mem[0xD001 + i * 2] == sprites_12[i][1]
         assert cpu.mem[0x33F8 + i] == sprites_12[i][2], f"sprite ptr {i} wrong at $33F8"
         assert cpu.mem[0xD027 + i] == sprites_12[i][3]
-    assert io.vic.get("d012") == 120, f"expected irq_raster armed at 120, got {io.vic.get('d012')}"
+    assert io.vic.get("d012") == 119, f"expected irq_raster armed at 119 (120-1), got {io.vic.get('d012')}"
 
     # Fire line 120: must coalesce RASTER_LIST (border=6) AND mux sprite 8 into HW slot 0
     io.raster_line = 120
@@ -851,7 +851,7 @@ def main():
     io.vic["d019"] = io.vic.get("d019", 0) | 0x81
     for _ in range(4000):
         cpu.step()
-        if io.vic.get("d012") == 120:
+        if io.vic.get("d012") == 119:
             break
     assert cpu.mem[0x33F8] == 0xE0 and cpu.mem[0xD000] == sprites_12[0][0]
     assert cpu.mem[0xD01C] == 0x01 and cpu.mem[0xD01D] == 0x02
