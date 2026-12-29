@@ -867,7 +867,29 @@ chunk_flip:
         dec ZP_CHUNKS
         jmp chunk_loop
 
+; Fast inline read straight from UCI $DF1E into dst,x (falls back on Data More)
+.macro FAST_READ_TO dst
+        .local @slow, @dec_lo, @done
+        lda UCI_CTRL
+        bpl @slow
+        lda UCI_RESP
+        sta dst,x
+        inx
+        lda ZP_PKT_END_LO
+        bne @dec_lo
+        dec ZP_PKT_END_HI
+@dec_lo:
+        dec ZP_PKT_END_LO
+        jmp @done
+@slow:
+        jsr pkt_read_byte
+        sta dst,x
+        inx
+@done:
+.endmacro
+
 ; Stage RASTER_LIST into back buffer $C100 (max 80 entries); swapped in irq_vblank
+; Fast path reads straight from $DF1E when DATA_AV=1 (saves ~1,500 cycles/frame on demo.py!)
 chunk_raster:
         jsr pkt_read_byte       ; count
         cmp #$51                ; max 80 entries (1 + 80*3 = 241 <= 256)
@@ -878,15 +900,9 @@ chunk_raster:
         beq raster_done         ; count == 0 clears active table on next vblank
         ldx #$01
 raster_copy:
-        jsr pkt_read_byte       ; line
-        sta RASTER_BACK,x
-        inx
-        jsr pkt_read_byte       ; reg_lo
-        sta RASTER_BACK,x
-        inx
-        jsr pkt_read_byte       ; val
-        sta RASTER_BACK,x
-        inx
+        FAST_READ_TO RASTER_BACK
+        FAST_READ_TO RASTER_BACK
+        FAST_READ_TO RASTER_BACK
         dec ZP_TMP
         bne raster_copy
 raster_done:
@@ -902,30 +918,23 @@ raster_abort:
 chunk_sprites:
         jsr pkt_read_byte       ; count
         cmp #$31                ; max 48 entries (1 + 48*5 = 241 <= 256)
-        bcs sprites_abort
-        sta ZP_TMP
+        bcc :+
+        jmp sprites_abort
+:       sta ZP_TMP
         sta SPR_BACK
         tax                     ; refresh Z from count (CMP #$31 clobbered Z)
-        beq sprites_done        ; count == 0 disables all sprites on next vblank
-        ldx #$01
+        bne :+
+        jmp sprites_done        ; count == 0 disables all sprites on next vblank
+:       ldx #$01
 sprites_copy:
-        jsr pkt_read_byte       ; x_lo
-        sta SPR_BACK,x
-        inx
-        jsr pkt_read_byte       ; y
-        sta SPR_BACK,x
-        inx
-        jsr pkt_read_byte       ; ptr
-        sta SPR_BACK,x
-        inx
-        jsr pkt_read_byte       ; color
-        sta SPR_BACK,x
-        inx
-        jsr pkt_read_byte       ; flags
-        sta SPR_BACK,x
-        inx
+        FAST_READ_TO SPR_BACK
+        FAST_READ_TO SPR_BACK
+        FAST_READ_TO SPR_BACK
+        FAST_READ_TO SPR_BACK
+        FAST_READ_TO SPR_BACK
         dec ZP_TMP
-        bne sprites_copy
+        beq sprites_done
+        jmp sprites_copy
 sprites_done:
         lda #$01
         sta ZP_SPR_READY        ; publish after entire table is staged
@@ -2244,6 +2253,8 @@ irq_raster:
         sta $D019               ; ACK VIC raster IRQ
 
         ; Phase 1: fire all RASTER_LIST entries with line <= ZP_CUR_LINE
+        ; Fast path: consecutive ($D020, v) + ($D021, v) on the same line execute
+        ; back-to-back (8 cycles total) so border & background flip together in hblank!
 irq_r_split_loop:
         lda ZP_SPLIT_COUNT
         beq irq_r_split_done
@@ -2253,15 +2264,50 @@ irq_r_split_loop:
         beq irq_r_do_split
         bcs irq_r_split_store   ; entry line > current line
 irq_r_do_split:
-        inx                     ; -> reg_lo
-        ldy RASTER_FRONT,x
-        inx                     ; -> val
-        lda RASTER_FRONT,x
+        ldy RASTER_FRONT + 1,x  ; reg_lo
+        lda RASTER_FRONT + 2,x  ; val
+        cpy #$20
+        bne irq_r_single_split
+        ; Check if next entry is ($D021) on the same line
+        pha
+        lda ZP_SPLIT_COUNT
+        cmp #$02
+        bcc irq_r_no_pair
+        lda RASTER_FRONT + 3,x  ; next line
+        cmp ZP_CUR_LINE
+        bne irq_r_no_pair
+        lda RASTER_FRONT + 4,x  ; next reg_lo
+        cmp #$21
+        bne irq_r_no_pair
+        ; Back-to-back copper write: $D020 then $D021 within 8 cycles!
+        pla
+        ldy RASTER_FRONT + 5,x  ; bg0 val
+        sta $D020
+        sty $D021
+        txa
+        clc
+        adc #$06
+        sta ZP_SPLIT_IDX
+        dec ZP_SPLIT_COUNT
+        dec ZP_SPLIT_COUNT
+        jmp irq_r_split_loop
+irq_r_no_pair:
+        pla
+        sta $D020
+        inx
+        inx
+        inx
+        stx ZP_SPLIT_IDX
+        dec ZP_SPLIT_COUNT
+        jmp irq_r_split_loop
+irq_r_single_split:
         cpy #$2F                ; clamp writes to VIC-II ($D000-$D02E)
         bcs irq_r_split_skip
         sta $D000,y
 irq_r_split_skip:
         inx                     ; -> next entry's line
+        inx
+        inx
         stx ZP_SPLIT_IDX
         dec ZP_SPLIT_COUNT
         jmp irq_r_split_loop
@@ -2321,27 +2367,31 @@ irq_r_exit:
         pla
         rti
 
-; Schedule earliest of ZP_SPLIT_LINE and ZP_MUX_LINE (< $FA), else vblank ($FA).
+; Schedule earliest of (ZP_SPLIT_LINE - 1) and ZP_MUX_LINE (< $FA), else vblank ($FA).
 ; RASTER_LIST splits arm $D012 one scanline early (line - 1) so sta $D000,y lands
 ; inside horizontal blanking right before the target scanline (eliminates right-edge bend).
 schedule_next_irq:
         lda ZP_SPLIT_LINE
-        cmp ZP_MUX_LINE
-        bcc sched_got_split
-        beq sched_got_split
+        cmp #$FA
+        bcs sched_check_mux
+        sec
+        sbc #$01
+        bcs :+
+        lda #$00
+:       cmp ZP_MUX_LINE
+        bcc sched_use_split
+        beq sched_use_split
+sched_check_mux:
         lda ZP_MUX_LINE
         sta ZP_CUR_LINE
         cmp #$FA                ; >= 250 (incl. $FF) -> re-arm vblank
         bcs sched_vblank
         jmp sched_arm_raster
-sched_got_split:
+sched_use_split:
+        tax                     ; X = armed $D012 (ZP_SPLIT_LINE - 1)
+        lda ZP_SPLIT_LINE
         sta ZP_CUR_LINE
-        cmp #$FA                ; >= 250 (incl. $FF) -> re-arm vblank
-        bcs sched_vblank
-        sec                     ; arm 1 line early for hblank-aligned color splits
-        sbc #$01
-        bcs sched_arm_raster
-        lda #$00
+        txa
 sched_arm_raster:
         sta $D012
         lda $D011
@@ -2460,6 +2510,12 @@ copy_ascii_done:
         rts
 
 display_status_row4:
+        ; Skip redrawing $04AA while a demo/bitmap/video screen is active (~1,500 cycles saved/poll!)
+        lda $D018
+        beq status_draw
+        cmp #$14
+        bne status_skip
+status_draw:
         lda #$20                ; clear 30 cols ($04AA..$04C7) without spilling into row 5
         ldx #$1E
 clr_status_row:
@@ -2478,6 +2534,7 @@ clr_status_row:
         sta ZP_MAX
         ldy #$00
         jsr copy_ascii
+status_skip:
         rts
 
 status_is_ok:

@@ -172,6 +172,8 @@ class CPU:
             self.write(self.fetch(), self.x)
         elif op == 0x84:  # STY zp
             self.write(self.fetch(), self.y)
+        elif op == 0x8C:  # STY abs
+            self.write(self.fetch16(), self.y)
         elif op == 0x69 or op == 0x65:  # ADC imm / zp
             imm = self.fetch() if op == 0x69 else self.read(self.fetch())
             s = self.a + imm + (1 if self.c else 0)
