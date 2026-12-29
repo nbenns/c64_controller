@@ -59,6 +59,28 @@ typedef struct {
 /* Dynamic Context Handle (Opaque) */
 typedef struct c64_streamer c64_streamer_t;
 
+/* Zero-heap O(1) cursor-based packet writer (avoids rescanning on every append) */
+typedef struct {
+    uint8_t *buf;
+    size_t max_len;
+    size_t len;
+} c64_packet_writer_t;
+
+int c64_writer_init(c64_packet_writer_t *w, uint8_t *buf, size_t max_len, uint8_t seq);
+int c64_writer_add_ping(c64_packet_writer_t *w, uint8_t token);
+int c64_writer_add_sid_frame(c64_packet_writer_t *w, const uint8_t regs[25]);
+int c64_writer_add_mem_write(c64_packet_writer_t *w, uint16_t addr, uint16_t len, const uint8_t *data);
+int c64_writer_add_flip(c64_packet_writer_t *w, uint8_t vic_bank, uint8_t d018, uint8_t d016, uint8_t d011);
+int c64_writer_add_raster_list(c64_packet_writer_t *w, uint8_t count, const c64_raster_entry_t *entries);
+int c64_writer_add_sprite_list(c64_packet_writer_t *w, uint8_t count, const c64_sprite_entry_t *entries);
+int c64_writer_add_mem_rle(c64_packet_writer_t *w, uint16_t addr, uint16_t enc_len, const uint8_t *data);
+int c64_writer_add_digi_pcm(c64_packet_writer_t *w, uint8_t count, const uint8_t *samples);
+int c64_writer_add_mem_sparse(c64_packet_writer_t *w, uint8_t count, const c64_sparse_entry_t *entries);
+int c64_writer_add_mem_nibble(c64_packet_writer_t *w, uint16_t addr, uint8_t pair_count, const uint8_t *pairs);
+int c64_writer_add_mem_xor_rle(c64_packet_writer_t *w, uint16_t addr, uint16_t enc_len, const uint8_t *data);
+int c64_writer_add_ack_req(c64_packet_writer_t *w, uint8_t token);
+int c64_writer_add_reu_play(c64_packet_writer_t *w, uint8_t cmd);
+
 /* Buffer Builder API (Pure Data / FFI Friendly) */
 int c64_packet_init(uint8_t *buf, size_t max_len, uint8_t seq);
 int c64_packet_add_ping(uint8_t *buf, size_t max_len, uint8_t token);

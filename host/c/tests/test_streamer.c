@@ -1,7 +1,12 @@
+#define _DEFAULT_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
 #include "c64_streamer.h"
 
 int main(void) {
@@ -156,6 +161,41 @@ int main(void) {
     uint8_t digi_out[4];
     len = c64_pack_u8_to_digi4(pcm_src, sizeof(pcm_src), 1.0f, digi_out, sizeof(digi_out));
     assert(len == 2 && digi_out[0] == 0x0F && digi_out[1] == 0x88);
+
+    printf("[C Test] Testing O(1) c64_packet_writer_t...\n");
+    c64_packet_writer_t w;
+    uint8_t wbuf[16];
+    assert(c64_writer_init(&w, wbuf, sizeof(wbuf), 7) == 4);
+    assert(c64_writer_add_ping(&w, 0x12) == 6);
+    assert(c64_writer_add_ack_req(&w, 0x34) == 8);
+    assert(c64_writer_add_reu_play(&w, 2) == 10);
+    assert(w.len == 10 && wbuf[3] == 3);
+    assert(c64_writer_add_sid_frame(&w, sid_regs) == -1 && w.len == 10); /* overflow leaves cursor untouched */
+    assert(memcmp(wbuf, "\xc6\x01\x07\x03\x05\x12\x0c\x34\x0d\x02", 10) == 0);
+
+    printf("[C Test] Testing c64_streamer_poll_replies over UDP loopback...\n");
+    c64_streamer_t *st = c64_streamer_create("127.0.0.1", 6400);
+    assert(st != NULL);
+    int tx = socket(AF_INET, SOCK_DGRAM, 0);
+    assert(tx >= 0);
+    struct sockaddr_in dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(6400);
+    inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr);
+    const char *hello = "C64U-HELLO";
+    const uint8_t ack_pkt[2] = { C64_ACK_MAGIC, 0x5A };
+    assert(sendto(tx, hello, strlen(hello), 0, (struct sockaddr *)&dst, sizeof(dst)) == (ssize_t)strlen(hello));
+    assert(sendto(tx, ack_pkt, 2, 0, (struct sockaddr *)&dst, sizeof(dst)) == 2);
+    usleep(5000);
+    uint16_t hport = 0;
+    uint8_t atok = 0;
+    int flags = c64_streamer_poll_replies(st, &hport, &atok);
+    assert(flags == (C64_REPLY_HELLO | C64_REPLY_ACK));
+    assert(hport != 0 && atok == 0x5A);
+    assert(c64_streamer_poll_replies(st, &hport, &atok) == 0);
+    close(tx);
+    c64_streamer_destroy(st);
 
     printf("[C Test] All host C library serialization tests passed!\n");
     return 0;
