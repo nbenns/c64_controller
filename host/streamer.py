@@ -49,6 +49,10 @@ def _configure_c64_lib(lib: ctypes.CDLL) -> None:
         ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint8, ctypes.POINTER(_C64SpriteEntry)
     ]
     lib.c64_packet_add_sprite_list.restype = ctypes.c_int
+    lib.c64_packet_add_mem_rle.argtypes = [
+        ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_void_p
+    ]
+    lib.c64_packet_add_mem_rle.restype = ctypes.c_int
 
 
 LIB_PATH = os.path.join(os.path.dirname(__file__), "c", "libc64streamer.so")
@@ -77,6 +81,9 @@ CHUNK_RASTER_LIST = 0x03
 CHUNK_FLIP = 0x04
 CHUNK_PING = 0x05
 CHUNK_SPRITE_LIST = 0x06
+CHUNK_MEM_RLE = 0x07
+
+MAX_UCI_PACKET_BYTES = 508
 
 SPR_FLAG_X_MSB = 0x01
 SPR_FLAG_MC = 0x02
@@ -135,6 +142,11 @@ def build_packet(seq: int, chunks: list[bytes]) -> bytes:
                 n = c64_lib.c64_packet_add_sprite_list(buf, len(buf), count, arr)
             else:
                 n = c64_lib.c64_packet_add_sprite_list(buf, len(buf), 0, None)
+        elif cid == CHUNK_MEM_RLE and len(chunk) >= 5:
+            addr, enc_len = struct.unpack("<HH", chunk[1:5])
+            if len(chunk) != 5 + enc_len:
+                raise ValueError(f"MEM_RLE length mismatch: expected {5 + enc_len}, got {len(chunk)}")
+            n = c64_lib.c64_packet_add_mem_rle(buf, len(buf), addr, enc_len, chunk[5:] if enc_len else None)
         else:
             raise ValueError(f"Unsupported chunk id=0x{cid:02X} len={len(chunk)}")
         if n < 0:
@@ -157,6 +169,72 @@ def chunk_sid_frame(regs: bytes) -> bytes:
 def chunk_mem_write(addr: int, data: bytes) -> bytes:
     """Build CHUNK_MEM_WRITE payload (chunk_id=0x01, addr:u16, len:u16, data)."""
     return struct.pack("<BHH", CHUNK_MEM_WRITE, addr & 0xFFFF, len(data) & 0xFFFF) + data
+
+
+def rle_encode(data: bytes) -> bytes:
+    """PackBits-style RLE matching C64 MEM_RLE (0x07):
+    - 0x80 | (count - 2): repeat next byte count times (2..129)
+    - 0x00 | (count - 1): literal copy of next count bytes (1..128)
+    """
+    out = bytearray()
+    n = len(data)
+    i = 0
+    while i < n:
+        run = 1
+        while i + run < n and data[i + run] == data[i] and run < 129:
+            run += 1
+        if run >= 3 or (run == 2 and i + 2 == n):
+            out.append(0x80 | (run - 2))
+            out.append(data[i])
+            i += run
+            continue
+        lit_start = i
+        i += 1
+        while i < n and (i - lit_start) < 128:
+            if i + 2 < n and data[i] == data[i + 1] == data[i + 2]:
+                break
+            i += 1
+        lit_len = i - lit_start
+        out.append(lit_len - 1)
+        out.extend(data[lit_start:i])
+    return bytes(out)
+
+
+def rle_decode(data: bytes) -> bytes:
+    """Decode PackBits-style RLE payload (inverse of rle_encode)."""
+    out = bytearray()
+    i = 0
+    n = len(data)
+    while i < n:
+        ctrl = data[i]
+        i += 1
+        if ctrl & 0x80:
+            count = (ctrl & 0x7F) + 2
+            if i >= n:
+                raise ValueError("Truncated RLE run")
+            out.extend(bytes([data[i]]) * count)
+            i += 1
+        else:
+            count = ctrl + 1
+            if i + count > n:
+                raise ValueError("Truncated RLE literal")
+            out.extend(data[i : i + count])
+            i += count
+    return bytes(out)
+
+
+def chunk_mem_rle(addr: int, raw_or_encoded: bytes, pre_encoded: bool = False) -> bytes:
+    """Build CHUNK_MEM_RLE payload (chunk_id=0x07, addr:u16, enc_len:u16, data)."""
+    enc = raw_or_encoded if pre_encoded else rle_encode(raw_or_encoded)
+    return struct.pack("<BHH", CHUNK_MEM_RLE, addr & 0xFFFF, len(enc) & 0xFFFF) + enc
+
+
+def chunk_mem_auto(addr: int, data: bytes) -> bytes:
+    """Return MEM_RLE if strictly smaller than raw MEM_WRITE, otherwise MEM_WRITE."""
+    enc = rle_encode(data)
+    if len(enc) < len(data):
+        return chunk_mem_rle(addr, enc, pre_encoded=True)
+    return chunk_mem_write(addr, data)
 
 
 def chunk_flip(vic_bank: int, d018: int, d016: int = 0x08, d011: int = 0x1B) -> bytes:
@@ -396,6 +474,23 @@ def run_unit_tests() -> None:
                 if i >= 9:
                     assert spr_list[i][1] - spr_list[i - 1][1] >= 5
     
+    # Test MEM_RLE encode/decode round-trip and packet serialization
+    samples = [
+        b"",
+        b"\xAA",
+        b"\xAA" * 2,
+        b"\xAA" * 129,
+        b"\xAA" * 200,
+        bytes(range(256)),
+        b"\x00" * 50 + b"\x01\x02\x03\x04" + b"\xFF" * 140 + b"\x55\x66",
+    ]
+    for s in samples:
+        assert rle_decode(rle_encode(s)) == s
+    pkt_rle = build_packet(9, [chunk_mem_rle(0x6000, b"\xAA" * 5 + b"\x11\x22")])
+    assert pkt_rle == bytes.fromhex("c6010901070060050083aa011122"), pkt_rle.hex()
+    assert build_packet(10, [chunk_mem_auto(0x6000, b"\x00" * 40)])[4] == CHUNK_MEM_RLE
+    assert build_packet(11, [chunk_mem_auto(0x6000, bytes(range(40)))])[4] == CHUNK_MEM_WRITE
+
     # Test C64U-HELLO discovery (older firmware with ephemeral local UDP port)
     rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

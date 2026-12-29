@@ -19,6 +19,7 @@ extern "C" {
 #define C64_CHUNK_FLIP        0x04
 #define C64_CHUNK_PING        0x05
 #define C64_CHUNK_SPRITE_LIST 0x06
+#define C64_CHUNK_MEM_RLE     0x07
 
 /* Sprite list flags */
 #define C64_SPR_FLAG_X_MSB  0x01
@@ -54,6 +55,7 @@ int c64_packet_add_mem_write(uint8_t *buf, size_t max_len, uint16_t addr, uint16
 int c64_packet_add_flip(uint8_t *buf, size_t max_len, uint8_t vic_bank, uint8_t d018, uint8_t d016, uint8_t d011);
 int c64_packet_add_raster_list(uint8_t *buf, size_t max_len, uint8_t count, const c64_raster_entry_t *entries);
 int c64_packet_add_sprite_list(uint8_t *buf, size_t max_len, uint8_t count, const c64_sprite_entry_t *entries);
+int c64_packet_add_mem_rle(uint8_t *buf, size_t max_len, uint16_t addr, uint16_t enc_len, const uint8_t *data);
 
 /* Transport API */
 c64_streamer_t* c64_streamer_create(const char *host, uint16_t port);

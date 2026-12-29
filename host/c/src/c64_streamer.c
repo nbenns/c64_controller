@@ -63,6 +63,12 @@ static int packet_end_offset(const uint8_t *buf, size_t max_len, size_t *out_off
             count = buf[offset + 1];
             if (offset + 2 + (size_t)count * 5 > max_len) return -1;
             offset += 2 + ((size_t)count * 5);
+        } else if (cid == C64_CHUNK_MEM_RLE) {
+            uint16_t enc_len;
+            if (offset + 5 > max_len) return -1;
+            enc_len = (uint16_t)(buf[offset + 3] | ((uint16_t)buf[offset + 4] << 8));
+            if (offset + 5 + enc_len > max_len) return -1;
+            offset += 5 + enc_len;
         } else {
             return -1; /* Unknown chunk */
         }
@@ -182,6 +188,24 @@ int c64_packet_add_sprite_list(uint8_t *buf, size_t max_len, uint8_t count, cons
     }
     buf[3] = (uint8_t)(buf[3] + 1);
     return (int)(offset + required);
+}
+
+int c64_packet_add_mem_rle(uint8_t *buf, size_t max_len, uint16_t addr, uint16_t enc_len, const uint8_t *data) {
+    size_t offset;
+    if (!data && enc_len > 0) return -1;
+    if (packet_end_offset(buf, max_len, &offset) != 0) return -1;
+    if (offset + 5 + enc_len > max_len) return -1;
+
+    buf[offset] = C64_CHUNK_MEM_RLE;
+    buf[offset + 1] = (uint8_t)(addr & 0xFF);
+    buf[offset + 2] = (uint8_t)((addr >> 8) & 0xFF);
+    buf[offset + 3] = (uint8_t)(enc_len & 0xFF);
+    buf[offset + 4] = (uint8_t)((enc_len >> 8) & 0xFF);
+    if (enc_len > 0) {
+        memcpy(&buf[offset + 5], data, enc_len);
+    }
+    buf[3] = (uint8_t)(buf[3] + 1);
+    return (int)(offset + 5 + enc_len);
 }
 
 c64_streamer_t* c64_streamer_create(const char *host, uint16_t port) {

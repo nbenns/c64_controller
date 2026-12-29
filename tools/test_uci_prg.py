@@ -20,6 +20,7 @@ from host.streamer import (
     build_packet,
     build_sid_registers,
     chunk_flip,
+    chunk_mem_rle,
     chunk_mem_write,
     chunk_ping,
     chunk_raster_list,
@@ -840,6 +841,32 @@ def main():
         cpu.step()
     assert cpu.mem[0xC800] == 0 and cpu.mem[0xD015] == 0 and io.vic.get("d012") == 0xFA
     print("[uci-test] SPRITE_LIST 12-sprite mux, dynamic ptrs, coalescing, flags & clear: PASSED")
+
+    # Verify 508-byte READ_SOCKET ($01FC), >256 B MEM_WRITE crossing $C3FF->$C400,
+    # and MEM_RLE (0x07) decompressing runs + literals >256 B into Bank 1/2 bitmap RAM.
+    assert any(c == "031020fc01" for c in uci.commands), f"READ_SOCKET did not request 508 B ($01FC): {uci.commands[-5:]}"
+    big_raw = bytes([(i * 37 + 13) & 0xFF for i in range(480)])
+    big_pkt = build_packet(50, [chunk_mem_write(0x6000, big_raw), chunk_ping(9)])
+    assert 256 < len(big_pkt) <= 508
+    io.uci.incoming.append(big_pkt)
+    for _ in range(400000):
+        cpu.step()
+        if io.border == 9 and uci.state == 0:
+            break
+    assert io.border == 9, "trailing PING after >256 B MEM_WRITE did not execute"
+    assert bytes(cpu.mem[0x6000 : 0x6000 + len(big_raw)]) == big_raw, "480 B MEM_WRITE crossing $C3FF->$C400 corrupted data"
+
+    rle_payload = b"\xAA" * 129 + b"\x01\x02\x03\x04\x05" + b"\x00" * 250 + b"\x55\x77\x99" + b"\xFF" * 10
+    rle_pkt = build_packet(51, [chunk_mem_rle(0xA000, rle_payload), chunk_ping(6)])
+    assert len(rle_pkt) < 100
+    io.uci.incoming.append(rle_pkt)
+    for _ in range(400000):
+        cpu.step()
+        if io.border == 6 and uci.state == 0:
+            break
+    assert io.border == 6, "trailing PING after MEM_RLE did not execute"
+    assert bytes(cpu.mem[0xA000 : 0xA000 + len(rle_payload)]) == rle_payload, "MEM_RLE decompression mismatch at $A000"
+    print("[uci-test] 508 B packet cursor, 480 B MEM_WRITE & MEM_RLE ($6000/$A000): PASSED")
     print(f"[uci-test] Executed {cpu.cycles} 6502 cycles against spec-faithful UCI model. ALL PASSED!")
 
     # Older firmware without OPEN_UDP_LOCAL should fall back to OPEN_UDP ($03 $08)

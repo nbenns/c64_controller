@@ -20,17 +20,15 @@
 ; ============================================================================
 
 ; ----------------------------------------------------------------------------
-; Zero Page Allocations ($02-$1A, $F0-$F4; $FB-$FE kept free)
+; Zero Page Allocations ($02-$2A, $F0-$F9; $FB-$FE kept free)
 ; ----------------------------------------------------------------------------
 ZP_CMD_LEN      = $02
-ZP_RESP_LO      = $03
 ZP_STAT_LO      = $04
 ZP_TMP          = $05
 ZP_SOCK         = $08
 ZP_PKT_BCD      = $09
 ZP_TO_LO        = $0A
 ZP_TO_HI        = $0B
-ZP_PKT_END      = $0C   ; response buffer end offset = read_len + 2
 ZP_CHUNKS       = $0D   ; remaining chunk count
 ZP_HELLO_TMR    = $0E   ; periodic HELLO countdown (only on $08 fallback)
 ZP_TO_OUTER     = $0F   ; outer UCI response timeout (~7.6 s for 3.11 READ)
@@ -54,6 +52,13 @@ ZP_SPLIT_LINE   = $20   ; next RASTER_LIST IRQ line ($FF = none)
 ZP_SPR_SLOT     = $21   ; HW sprite slot index (0..7)
 ZP_CUR_LINE     = $22   ; current unified irq_raster trigger line
 ZP_SPR_EXT_ACT  = $23   ; non-zero if any sprite this frame uses flags bits 1-4
+ZP_PKT_PTR_LO   = $24   ; 16-bit cursor into RESP_BUF ($C300-$C4FF)
+ZP_PKT_PTR_HI   = $25
+ZP_PKT_END_LO   = $26   ; 16-bit end address of current packet payload
+ZP_PKT_END_HI   = $27
+ZP_RLE_LEN_LO   = $28   ; 16-bit remaining length for MEM_WRITE / MEM_RLE
+ZP_RLE_LEN_HI   = $29
+ZP_BURST        = $2A   ; 1 while draining back-to-back 00,OK packets
 
 ZP_SRC_LO       = $F0
 ZP_SRC_HI       = $F1
@@ -75,7 +80,7 @@ UCI_STAT        = $DF1F
 SID_RING_BUF    = $C000 ; 256 B (10 x 25-byte SPSC frames)
 RASTER_BACK     = $C100 ; 256 B (count + up to 80 [line, reg_lo, val])
 RASTER_FRONT    = $C200 ; 256 B (swapped from $C100 on vblank)
-RESP_BUF        = $C300 ; 256 B (READ_SOCKET max 250 B)
+RESP_BUF        = $C300 ; 512 B (READ_SOCKET max 508 B + 2 B length prefix)
 STAT_BUF        = $C500 ; 32 B  (NUL-terminated ASCII status string)
 CMD_BUF         = $C600 ; 32 B  (UCI command construction buffer)
 SPR_BACK        = $C700 ; 256 B (count + up to 48 [x_lo, y, ptr, color, flags])
@@ -126,6 +131,7 @@ start:
         sta ZP_SPR_READY
         sta ZP_SPR_COUNT
         sta ZP_SPR_NEXT
+        sta ZP_BURST
         sta RASTER_BACK
         sta RASTER_FRONT
         sta SPR_BACK
@@ -426,7 +432,9 @@ socket_ready:
         cli
 
 ; ============================================================================
-; Main Loop: Poll READ_SOCKET ($03 $10 <handle> $FA $00)
+; Main Loop: Poll READ_SOCKET ($03 $10 <handle> $FC $01 — max 508 B)
+;   - Burst-drain mode skips idle delay & redundant status redraw on 00,OK.
+;   - Full 16-bit cursor parses datagrams across $C300-$C4FF.
 ; ============================================================================
 main_loop:
         lda ZP_HELLO_TMR
@@ -437,11 +445,14 @@ main_loop:
         lda #$80                ; resend HELLO ~0.17 s later
         sta ZP_HELLO_TMR
 main_no_hello:
-        ; Throttle READ_SOCKET (~1.3 ms) so Ultimate services Ethernet RX IRQs
+        lda ZP_BURST            ; skip idle throttle while packets arrive back-to-back
+        bne main_poll_now
+        ; Throttle idle READ_SOCKET (~1.3 ms) so Ultimate services Ethernet RX IRQs
         ldx #$00
 poll_delay:
         inx
         bne poll_delay
+main_poll_now:
         lda #$05
         sta ZP_CMD_LEN
         lda #$03
@@ -450,28 +461,47 @@ poll_delay:
         sta CMD_BUF + 1
         lda ZP_SOCK
         sta CMD_BUF + 2
-        lda #$FA                ; LEN_LSB = 250
+        lda #$FC                ; LEN_LSB = 508 ($01FC)
         sta CMD_BUF + 3
-        lda #$00                ; LEN_MSB = 0
+        lda #$01                ; LEN_MSB = 1
         sta CMD_BUF + 4
         jsr uci_transaction
-        jsr display_status_row4
         jsr status_is_ok
-        bne main_loop
+        beq main_got_ok
+        lda #$00
+        sta ZP_BURST
+        jsr display_status_row4
+        jmp main_loop
+main_got_ok:
+        lda ZP_BURST            ; draw "00,OK" once on idle->burst transition
+        bne main_check_pkt
+        lda #$01
+        sta ZP_BURST
+        jsr display_status_row4
+main_check_pkt:
 
-        ; Response: u16 payload_len at $C300, packet at $C302
+        ; Response: u16 payload_len at $C300/$C301, packet at $C302
+        lda RESP_BUF + 1
+        bne pkt_len_ok
         lda RESP_BUF
         cmp #$06                ; 4-byte header + min 2-byte chunk
         bcc main_loop
-        clc
-        adc #$02
-        sta ZP_PKT_END
+pkt_len_ok:
         lda RESP_BUF + 2
         cmp #$C6                ; PROTO_MAGIC
         bne main_loop
         lda RESP_BUF + 3
         cmp #$01                ; PROTO_VERSION
         bne main_loop
+
+        ; Compute 16-bit end address = $C302 + payload_len
+        lda RESP_BUF
+        clc
+        adc #$02
+        sta ZP_PKT_END_LO
+        lda RESP_BUF + 1
+        adc #$C3
+        sta ZP_PKT_END_HI
 
         ; Increment 2-digit BCD packet counter on row 3, col 8 ($0480)
         sed
@@ -493,25 +523,33 @@ poll_delay:
         adc #$30
         sta $0481
 
-        ; Chunk dispatch loop (first chunk at $C306, X=6)
+        ; Chunk dispatch loop (first chunk at $C306)
         lda RESP_BUF + 5
         sta ZP_CHUNKS
-        ldx #$06
+        lda #$06
+        sta ZP_PKT_PTR_LO
+        lda #$C3
+        sta ZP_PKT_PTR_HI
 chunk_loop:
         lda ZP_CHUNKS
-        beq main_loop
-        txa
-        cmp ZP_PKT_END
-        bcc :+
+        bne :+
         jmp main_loop
-:       lda RESP_BUF,x
+:       lda ZP_PKT_PTR_HI
+        cmp ZP_PKT_END_HI
+        bcc :+
+        bne chunk_to_main
+        lda ZP_PKT_PTR_LO
+        cmp ZP_PKT_END_LO
+        bcs chunk_to_main
+:       jsr pkt_read_byte
         cmp #$05
         beq chunk_ping
         cmp #$02
         beq chunk_sid
         cmp #$01
-        beq chunk_mem
-        cmp #$04
+        bne :+
+        jmp chunk_mem
+:       cmp #$04
         bne :+
         jmp chunk_flip
 :       cmp #$03
@@ -520,7 +558,22 @@ chunk_loop:
 :       cmp #$06
         bne :+
         jmp chunk_sprites
-:       jmp main_loop
+:       cmp #$07
+        bne :+
+        jmp chunk_rle
+:
+chunk_to_main:
+        jmp main_loop
+
+; Read byte at (ZP_PKT_PTR_LO) into A and advance 16-bit cursor. Clobbers Y.
+; Note: INC clobbers N/Z flags; callers testing A must use CMP or TAX/TAY.
+pkt_read_byte:
+        ldy #$00
+        lda (ZP_PKT_PTR_LO),y
+        inc ZP_PKT_PTR_LO
+        bne :+
+        inc ZP_PKT_PTR_HI
+:       rts
 
 ; ============================================================================
 ; Chunk Handlers
@@ -534,19 +587,14 @@ chunk_ping:
         sta $0493
         lda #$07
         sta $0494
-        inx
-        lda RESP_BUF,x
+        jsr pkt_read_byte
         and #$0F
         sta $D020               ; border = PING token
-        inx
         dec ZP_CHUNKS
         jmp chunk_loop
 
 ; Push 25 SID bytes into lock-free 256-byte ring buffer at $C000
 chunk_sid:
-        inx
-        txa
-        pha
         lda ZP_SID_TAIL         ; room exists if tail == head OR (tail - head) >= 26
         sec
         sbc ZP_SID_HEAD
@@ -554,74 +602,136 @@ chunk_sid:
         cmp #$1A
         bcc sid_skip_push
 sid_has_room:
-        ldy ZP_SID_HEAD
+        ldx ZP_SID_HEAD
         lda #$19
         sta ZP_TMP
 sid_ring_copy:
-        lda RESP_BUF,x
-        sta SID_RING_BUF,y
+        jsr pkt_read_byte
+        sta SID_RING_BUF,x
         inx
-        iny
         dec ZP_TMP
         bne sid_ring_copy
-        sty ZP_SID_HEAD         ; publish after all 25 bytes are written
-sid_skip_push:
-        pla
-        clc
-        adc #$19
-        tax
+        stx ZP_SID_HEAD         ; publish after all 25 bytes are written
         dec ZP_CHUNKS
         jmp chunk_loop
+sid_skip_push:
+        lda ZP_PKT_PTR_LO
+        clc
+        adc #$19
+        sta ZP_PKT_PTR_LO
+        bcc :+
+        inc ZP_PKT_PTR_HI
+:       dec ZP_CHUNKS
+        jmp chunk_loop
 
-; Copy len bytes to addr (little-endian u16)
+; Copy 16-bit len bytes to 16-bit addr (handles > 255 B & page crossings)
 chunk_mem:
-        inx
-        lda RESP_BUF,x
-        sta ZP_SRC_LO
-        inx
-        lda RESP_BUF,x
-        sta ZP_SRC_HI
-        inx
-        lda RESP_BUF,x
+        jsr pkt_read_byte
         sta ZP_DST_LO
-        inx
-        lda RESP_BUF,x
+        jsr pkt_read_byte
         sta ZP_DST_HI
-        inx
+        jsr pkt_read_byte
+        sta ZP_RLE_LEN_LO
+        jsr pkt_read_byte
+        sta ZP_RLE_LEN_HI
         ldy #$00
 mem_copy:
-        lda ZP_DST_LO
-        ora ZP_DST_HI
+        lda ZP_RLE_LEN_LO
+        ora ZP_RLE_LEN_HI
         beq mem_done
-        lda RESP_BUF,x
-        sta (ZP_SRC_LO),y
-        inx
-        iny
-        dec ZP_DST_LO
-        bne mem_copy
-        lda ZP_DST_HI
-        beq mem_done
-        dec ZP_DST_HI
+        lda (ZP_PKT_PTR_LO),y
+        sta (ZP_DST_LO),y
+        inc ZP_PKT_PTR_LO
+        bne :+
+        inc ZP_PKT_PTR_HI
+:       inc ZP_DST_LO
+        bne :+
+        inc ZP_DST_HI
+:       lda ZP_RLE_LEN_LO
+        bne :+
+        dec ZP_RLE_LEN_HI
+:       dec ZP_RLE_LEN_LO
         jmp mem_copy
 mem_done:
         dec ZP_CHUNKS
         jmp chunk_loop
 
+; PackBits-style RLE decompress into 16-bit addr (chunk_id = 0x07)
+;   ctrl & $80: run of (ctrl & $7F) + 2 copies of next byte (2..129)
+;   ctrl < $80: literal copy of ctrl + 1 bytes (1..128)
+chunk_rle:
+        jsr pkt_read_byte
+        sta ZP_DST_LO
+        jsr pkt_read_byte
+        sta ZP_DST_HI
+        jsr pkt_read_byte
+        sta ZP_RLE_LEN_LO
+        jsr pkt_read_byte
+        sta ZP_RLE_LEN_HI
+rle_loop:
+        lda ZP_RLE_LEN_LO
+        ora ZP_RLE_LEN_HI
+        beq rle_done
+        jsr rle_get_byte
+        cmp #$80                ; explicit compare (pkt_read_byte clobbers N/Z)
+        bcs rle_run
+        clc
+        adc #$01
+        sta ZP_TMP              ; literal count (1..128)
+rle_lit_loop:
+        lda ZP_RLE_LEN_LO
+        ora ZP_RLE_LEN_HI
+        beq rle_abort
+        jsr rle_get_byte
+        ldy #$00
+        sta (ZP_DST_LO),y
+        inc ZP_DST_LO
+        bne :+
+        inc ZP_DST_HI
+:       dec ZP_TMP
+        bne rle_lit_loop
+        jmp rle_loop
+rle_run:
+        and #$7F
+        clc
+        adc #$02
+        sta ZP_TMP              ; repeat count (2..129)
+        lda ZP_RLE_LEN_LO
+        ora ZP_RLE_LEN_HI
+        beq rle_abort
+        jsr rle_get_byte
+        ldy #$00
+rle_run_loop:
+        sta (ZP_DST_LO),y
+        inc ZP_DST_LO
+        bne :+
+        inc ZP_DST_HI
+:       dec ZP_TMP
+        bne rle_run_loop
+        jmp rle_loop
+rle_done:
+        dec ZP_CHUNKS
+        jmp chunk_loop
+rle_abort:
+        jmp main_loop
+
+rle_get_byte:
+        lda ZP_RLE_LEN_LO
+        bne :+
+        dec ZP_RLE_LEN_HI
+:       dec ZP_RLE_LEN_LO
+        jmp pkt_read_byte
+
 ; Stage FLIP registers; applied atomically in irq_vblank
 chunk_flip:
-        inx
-        lda RESP_BUF,x
+        jsr pkt_read_byte
         sta ZP_FLIP_BANK
-        inx
-        lda RESP_BUF,x
+        jsr pkt_read_byte
         sta ZP_FLIP_D018
-        inx
-        lda RESP_BUF,x
+        jsr pkt_read_byte
         sta ZP_FLIP_D016
-        inx
-        lda RESP_BUF,x
+        jsr pkt_read_byte
         sta ZP_FLIP_D011
-        inx                     ; advance past d011 to next chunk ID
         lda #$01
         sta ZP_FRAME_READY      ; publish after all 4 bytes are staged
         dec ZP_CHUNKS
@@ -629,33 +739,29 @@ chunk_flip:
 
 ; Stage RASTER_LIST into back buffer $C100 (max 80 entries); swapped in irq_vblank
 chunk_raster:
-        inx                     ; -> count
-        lda RESP_BUF,x
+        jsr pkt_read_byte       ; count
         cmp #$51                ; max 80 entries (1 + 80*3 = 241 <= 256)
         bcs raster_abort
         sta ZP_TMP
         sta RASTER_BACK
+        tax                     ; refresh Z from count (CMP #$51 clobbered Z)
         beq raster_done         ; count == 0 clears active table on next vblank
-        ldy #$01
+        ldx #$01
 raster_copy:
+        jsr pkt_read_byte       ; line
+        sta RASTER_BACK,x
         inx
-        lda RESP_BUF,x          ; line
-        sta RASTER_BACK,y
-        iny
+        jsr pkt_read_byte       ; reg_lo
+        sta RASTER_BACK,x
         inx
-        lda RESP_BUF,x          ; reg_lo
-        sta RASTER_BACK,y
-        iny
+        jsr pkt_read_byte       ; val
+        sta RASTER_BACK,x
         inx
-        lda RESP_BUF,x          ; val
-        sta RASTER_BACK,y
-        iny
         dec ZP_TMP
         bne raster_copy
 raster_done:
         lda #$01
         sta ZP_RASTER_READY     ; publish after entire table is staged
-        inx
         dec ZP_CHUNKS
         jmp chunk_loop
 raster_abort:
@@ -664,41 +770,35 @@ raster_abort:
 ; Stage SPRITE_LIST into back buffer $C700 (max 48 sprites); swapped in irq_vblank
 ; Format: count:u8, [x_lo:u8, y:u8, ptr:u8, color:u8, flags:u8] * count
 chunk_sprites:
-        inx                     ; -> count
-        lda RESP_BUF,x
+        jsr pkt_read_byte       ; count
         cmp #$31                ; max 48 entries (1 + 48*5 = 241 <= 256)
         bcs sprites_abort
         sta ZP_TMP
         sta SPR_BACK
+        tax                     ; refresh Z from count (CMP #$31 clobbered Z)
         beq sprites_done        ; count == 0 disables all sprites on next vblank
-        ldy #$01
+        ldx #$01
 sprites_copy:
+        jsr pkt_read_byte       ; x_lo
+        sta SPR_BACK,x
         inx
-        lda RESP_BUF,x          ; x_lo
-        sta SPR_BACK,y
-        iny
+        jsr pkt_read_byte       ; y
+        sta SPR_BACK,x
         inx
-        lda RESP_BUF,x          ; y
-        sta SPR_BACK,y
-        iny
+        jsr pkt_read_byte       ; ptr
+        sta SPR_BACK,x
         inx
-        lda RESP_BUF,x          ; ptr
-        sta SPR_BACK,y
-        iny
+        jsr pkt_read_byte       ; color
+        sta SPR_BACK,x
         inx
-        lda RESP_BUF,x          ; color
-        sta SPR_BACK,y
-        iny
+        jsr pkt_read_byte       ; flags
+        sta SPR_BACK,x
         inx
-        lda RESP_BUF,x          ; flags
-        sta SPR_BACK,y
-        iny
         dec ZP_TMP
         bne sprites_copy
 sprites_done:
         lda #$01
         sta ZP_SPR_READY        ; publish after entire table is staged
-        inx                     ; advance past last byte to next chunk ID
         dec ZP_CHUNKS
         jmp chunk_loop
 sprites_abort:
@@ -751,9 +851,11 @@ uci_send_done:
         sta UCI_CTRL
 
         lda #$00
-        sta ZP_RESP_LO
+        sta ZP_PKT_PTR_LO
         sta ZP_TO_LO
         sta ZP_TO_HI
+        lda #$C3                ; write response starting at $C300 (max 512 B)
+        sta ZP_PKT_PTR_HI
         lda #$04                ; ~7.6 s timeout at 1 MHz (tolerates 3.11 slow READ)
         sta ZP_TO_OUTER
 
@@ -779,14 +881,16 @@ uci_resp_ready:
         lda UCI_CTRL
         and #$80                ; DATA_AV
         beq uci_data_done
-        lda ZP_RESP_LO
-        cmp #$FC
+        lda ZP_PKT_PTR_HI
+        cmp #$C5                ; cap at $C500 (512 bytes: $C300-$C4FF)
         bcs uci_data_done
-        tax
+        ldy #$00
         lda UCI_RESP
-        sta RESP_BUF,x
-        inc ZP_RESP_LO
-        jmp uci_resp_ready
+        sta (ZP_PKT_PTR_LO),y
+        inc ZP_PKT_PTR_LO
+        bne :+
+        inc ZP_PKT_PTR_HI
+:       jmp uci_resp_ready
 uci_data_done:
 
         ; Drain status queue strictly while STAT_AV is set (fw 3.16 rule)

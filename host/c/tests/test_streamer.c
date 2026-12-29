@@ -89,6 +89,17 @@ int main(void) {
     len = c64_packet_add_sprite_list(buf, sizeof(buf), 0, NULL);
     assert(len == 18 && buf[3] == 2 && buf[16] == C64_CHUNK_SPRITE_LIST && buf[17] == 0);
 
+    printf("[C Test] Testing c64_packet_add_mem_rle...\n");
+    const uint8_t rle_data[4] = { 0x83, 0xAA, 0x01, 0x11 }; /* 5x AA, then literal 2 bytes */
+    len = c64_packet_init(buf, sizeof(buf), 5);
+    assert(len == 4);
+    len = c64_packet_add_mem_rle(buf, sizeof(buf), 0x6000, 4, rle_data);
+    assert(len == 4 + 5 + 4);
+    assert(buf[3] == 1);
+    assert(memcmp(&buf[4], "\x07\x00\x60\x04\x00\x83\xaa\x01\x11", 9) == 0);
+    len = c64_packet_add_mem_rle(buf, sizeof(buf), 0x6000, 0, NULL);
+    assert(len == 18 && buf[3] == 2 && buf[13] == C64_CHUNK_MEM_RLE);
+
     printf("[C Test] All host C library serialization tests passed!\n");
     return 0;
 }

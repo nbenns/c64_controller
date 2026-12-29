@@ -15,11 +15,13 @@ from host.streamer import (
     build_packet,
     build_sid_registers,
     chunk_flip,
+    chunk_mem_rle,
     chunk_mem_write,
     chunk_ping,
     chunk_raster_list,
     chunk_sid_frame,
     chunk_sprite_list,
+    rle_decode,
 )
 
 HOST = "127.0.0.1"
@@ -136,6 +138,18 @@ def c64_simulated_receiver() -> None:
                         break
                 else:
                     break
+            elif chunk_id == 0x07:  # CHUNK_MEM_RLE
+                if offset + 5 <= len(data):
+                    addr, enc_len = struct.unpack("<HH", data[offset + 1 : offset + 5])
+                    if offset + 5 + enc_len <= len(data):
+                        decoded = rle_decode(data[offset + 5 : offset + 5 + enc_len])
+                        for i, b in enumerate(decoded):
+                            c64_state["ram"][addr + i] = b
+                        offset += 5 + enc_len
+                    else:
+                        break
+                else:
+                    break
             else:
                 break
 
@@ -157,6 +171,7 @@ def run_integration_test() -> bool:
     sender_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sid_data = build_sid_registers(440.0, gate=True)
     mem_data = b"DOUBLE BUFFER TEST"
+    rle_raw = b"\xAA" * 64 + b"RLE!" + b"\x55" * 32
     expected_splits = [(100, 0x20, 0x02), (180, 0x21, 0x06)]
     expected_sprites = [(120, 90, 0xE0, 0x07, 0x00), (40, 150, 0xE0, 0x03, 0x01)]
     pkt = build_packet(
@@ -165,6 +180,7 @@ def run_integration_test() -> bool:
             chunk_ping(token=0x03),
             chunk_sid_frame(sid_data),
             chunk_mem_write(0x4000, mem_data),
+            chunk_mem_rle(0x6000, rle_raw),
             chunk_raster_list(expected_splits),
             chunk_sprite_list(expected_sprites),
             chunk_flip(vic_bank=1, d018=0x14),
@@ -182,11 +198,13 @@ def run_integration_test() -> bool:
     print("[integration-test] Multiplexed sprites received by simulator:", c64_state["sprites"])
     print("[integration-test] Simulated VIC Bank FLIP count:", c64_state["flips_count"])
 
+    rle_got = bytes([c64_state["ram"].get(0x6000 + i, 0) for i in range(len(rle_raw))])
     success = (
         c64_state["packets_rx"] == 1
         and c64_state["last_seq"] == 42
         and c64_state["vic_border"] == 0x03
         and c64_state["sid_ring_count"] == 1
+        and rle_got == rle_raw
         and c64_state["raster_splits"] == expected_splits
         and c64_state["sprites"] == expected_sprites
         and c64_state["flips_count"] == 1
