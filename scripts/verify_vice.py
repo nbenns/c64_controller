@@ -54,6 +54,9 @@ def build_and_test_host_lib() -> bool:
     if res.returncode != 0:
         return False
     res = subprocess.run([sys.executable, os.path.join(PROJECT_ROOT, "host", "movie.py"), "--test"])
+    if res.returncode != 0:
+        return False
+    res = subprocess.run([sys.executable, "-m", "host.client", "--test"])
     return res.returncode == 0
 
 
