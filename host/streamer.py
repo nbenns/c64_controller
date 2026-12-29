@@ -476,12 +476,13 @@ def main() -> None:
                     print(f"[dry-run] frame={frame} delta pkts={len(dp)} bytes={sum(len(p) for p in dp)}")
                 return
             cv.present(c64, bank_idx=0)
-            frame_dt = 0.08 if args.canvas_mode == "hires" else 0.12
             try:
-                for frame in range(1, 150):  # ~12–18 seconds
+                for frame in range(1, 150):  # ~15–20 seconds
                     render_anim_frame(cv, frame)
-                    cv.flush(c64)
-                    time.sleep(frame_dt)
+                    dp, c64.seq = cv.build_delta_packets(start_seq=c64.seq, emit_flip=(frame % 15 == 0))
+                    for p in dp:
+                        c64._emit(p)
+                        time.sleep(max(0.015, len(p) * 0.00010))
             except KeyboardInterrupt:
                 print("\n[streamer] Canvas animation stopped.")
         return

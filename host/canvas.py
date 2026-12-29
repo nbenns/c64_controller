@@ -404,12 +404,17 @@ class C64Canvas:
         return _pack_chunks(chunks, start_seq)
 
     def present(self, session, bank_idx: int = 0) -> None:
-        """Send full initial bitmap and switch VIC-II to canvas mode."""
+        """Send full initial bitmap and switch VIC-II to canvas mode (retries final FLIP)."""
         pkts, session.seq = self.build_present_packets(bank_idx=bank_idx, start_seq=session.seq)
         for idx, pkt in enumerate(pkts):
-            session._emit(pkt)
-            if session._client is not None and idx + 1 < len(pkts):
-                time.sleep(max(0.010, len(pkt) * 0.00008))
+            is_last = idx == len(pkts) - 1
+            times = 3 if (is_last and session._client is not None) else 1
+            for r in range(times):
+                session._emit(pkt)
+                if r + 1 < times:
+                    time.sleep(0.035)
+            if session._client is not None and not is_last:
+                time.sleep(max(0.015, len(pkt) * 0.00010))
 
     def flush(self, session, bank_idx: int | None = None, emit_flip: bool = False) -> int:
         """Send minimal delta updates to the C64. Returns number of packets sent."""
