@@ -485,44 +485,48 @@ main_poll_now:
         sta CMD_BUF + 3
         lda #$01                ; LEN_MSB = 1
         sta CMD_BUF + 4
-        jsr uci_transaction
-        jsr status_is_ok
-        beq main_got_ok
-        lda #$00
-        sta ZP_BURST
-        jsr display_status_row4
-        jmp main_loop
-main_got_ok:
-        lda ZP_BURST            ; draw "00,OK" once on idle->burst transition
-        bne main_check_pkt
-        lda #$01
-        sta ZP_BURST
-        jsr display_status_row4
-main_check_pkt:
+        ; Zero-copy READ_SOCKET: stream header & chunks straight from UCI $DF1E
+        jsr uci_send_and_wait
 
-        ; Response: u16 payload_len at $C300/$C301, packet at $C302
-        lda RESP_BUF + 1
-        bne pkt_len_ok
-        lda RESP_BUF
-        cmp #$06                ; 4-byte header + min 2-byte chunk
-        bcc main_loop
-pkt_len_ok:
-        lda RESP_BUF + 2
-        cmp #$C6                ; PROTO_MAGIC
-        bne main_loop
-        lda RESP_BUF + 3
-        cmp #$01                ; PROTO_VERSION
-        bne main_loop
-
-        ; Compute 16-bit end address = $C302 + payload_len
-        lda RESP_BUF
-        clc
-        adc #$02
+        ; Read u16 payload_len directly from $DF1E
+        jsr uci_raw_byte
+        bcs hdr_finish
         sta ZP_PKT_END_LO
-        lda RESP_BUF + 1
-        adc #$C3
+        jsr uci_raw_byte
+        bcs hdr_finish
         sta ZP_PKT_END_HI
+        ; Require payload_len >= 6 (4-byte header + min 2-byte chunk)
+        bne pkt_len_ok
+        lda ZP_PKT_END_LO
+        cmp #$06
+        bcc hdr_finish
+pkt_len_ok:
+        jsr uci_raw_byte        ; magic
+        bcs hdr_finish
+        cmp #$C6                ; PROTO_MAGIC
+        bne hdr_finish
+        jsr uci_raw_byte        ; version
+        bcs hdr_finish
+        cmp #$01                ; PROTO_VERSION
+        bne hdr_finish
+        jsr uci_raw_byte        ; seq (unused)
+        bcs hdr_finish
+        jsr uci_raw_byte        ; chunk_count
+        bcs hdr_finish
+        sta ZP_CHUNKS
+        jmp hdr_ok
+hdr_finish:
+        jmp read_finish
+hdr_ok:
 
+        ; ZP_PKT_END = remaining payload bytes (payload_len - 4)
+        lda ZP_PKT_END_LO
+        sec
+        sbc #$04
+        sta ZP_PKT_END_LO
+        bcs :+
+        dec ZP_PKT_END_HI
+:
         ; Increment 2-digit BCD packet counter on row 3, col 8 ($0480)
         sed
         lda ZP_PKT_BCD
@@ -543,30 +547,20 @@ pkt_len_ok:
         adc #$30
         sta $0481
 
-        ; Chunk dispatch loop (first chunk at $C306)
-        lda RESP_BUF + 5
-        sta ZP_CHUNKS
-        lda #$06
-        sta ZP_PKT_PTR_LO
-        lda #$C3
-        sta ZP_PKT_PTR_HI
 chunk_loop:
         lda ZP_CHUNKS
-        bne :+
-        jmp main_loop
-:       lda ZP_PKT_PTR_HI
-        cmp ZP_PKT_END_HI
-        bcc :+
-        bne chunk_to_main
-        lda ZP_PKT_PTR_LO
-        cmp ZP_PKT_END_LO
-        bcs chunk_to_main
-:       jsr pkt_read_byte
+        beq hdr_finish
+        lda ZP_PKT_END_LO
+        ora ZP_PKT_END_HI
+        beq hdr_finish
+        jsr pkt_read_byte
         cmp #$05
-        beq chunk_ping
-        cmp #$02
-        beq chunk_sid
-        cmp #$01
+        bne :+
+        jmp chunk_ping
+:       cmp #$02
+        bne :+
+        jmp chunk_sid
+:       cmp #$01
         bne :+
         jmp chunk_mem
 :       cmp #$04
@@ -594,17 +588,63 @@ chunk_loop:
         bne :+
         jmp chunk_xor_rle
 :
-chunk_to_main:
+read_finish:
+        jsr uci_drain_and_ack
+        jsr status_is_ok
+        beq main_got_ok
+        lda #$00
+        sta ZP_BURST
+        jsr display_status_row4
         jmp main_loop
-
-; Read byte at (ZP_PKT_PTR_LO) into A and advance 16-bit cursor. Clobbers Y.
-; Note: INC clobbers N/Z flags; callers testing A must use CMP or TAX/TAY.
-pkt_read_byte:
-        ldy #$00
-        lda (ZP_PKT_PTR_LO),y
-        inc ZP_PKT_PTR_LO
+main_got_ok:
+        lda ZP_BURST            ; draw "00,OK" once on idle->burst transition
         bne :+
-        inc ZP_PKT_PTR_HI
+        lda #$01
+        sta ZP_BURST
+        jsr display_status_row4
+:       jmp main_loop
+
+; Read next byte straight from UCI $DF1E (handles Data More blocks).
+; Returns byte in A with C=0, or C=1 if stream ended. Clobbers nothing else.
+uci_raw_byte:
+        lda UCI_CTRL
+        bpl uci_raw_nodata
+        lda UCI_RESP
+        clc
+        rts
+uci_raw_nodata:
+        and #$30
+        cmp #$30                ; Data More?
+        bne uci_raw_eof
+        lda #$02                ; DATA_ACC -> next block
+        sta UCI_CTRL
+        jsr uci_wait_block
+        lda UCI_CTRL
+        bpl uci_raw_eof
+        lda UCI_RESP
+        clc
+        rts
+uci_raw_eof:
+        sec
+        rts
+
+; Read next payload byte straight from UCI $DF1E and decrement ZP_PKT_END.
+; Note: DEC clobbers N/Z flags; callers testing A must use CMP or TAX/TAY.
+pkt_read_byte:
+        lda ZP_PKT_END_LO
+        bne :+
+        dec ZP_PKT_END_HI
+:       dec ZP_PKT_END_LO
+        lda UCI_CTRL
+        bpl pkt_read_slow
+        lda UCI_RESP
+        rts
+pkt_read_slow:
+        jsr uci_raw_byte
+        bcc :+
+        lda #$00
+        sta ZP_PKT_END_LO
+        sta ZP_PKT_END_HI
 :       rts
 
 ; ============================================================================
@@ -647,16 +687,16 @@ sid_ring_copy:
         dec ZP_CHUNKS
         jmp chunk_loop
 sid_skip_push:
-        lda ZP_PKT_PTR_LO
-        clc
-        adc #$19
-        sta ZP_PKT_PTR_LO
-        bcc :+
-        inc ZP_PKT_PTR_HI
-:       dec ZP_CHUNKS
+        lda #$19                ; discard 25 bytes straight from $DF1E
+        sta ZP_TMP
+sid_skip_loop:
+        jsr pkt_read_byte
+        dec ZP_TMP
+        bne sid_skip_loop
+        dec ZP_CHUNKS
         jmp chunk_loop
 
-; Copy 16-bit len bytes to 16-bit addr (handles > 255 B & page crossings)
+; Copy 16-bit len bytes directly from UCI $DF1E to 16-bit addr (zero-copy!)
 chunk_mem:
         jsr pkt_read_byte
         sta ZP_DST_LO
@@ -671,19 +711,26 @@ mem_copy:
         lda ZP_RLE_LEN_LO
         ora ZP_RLE_LEN_HI
         beq mem_done
-        lda (ZP_PKT_PTR_LO),y
+        lda UCI_CTRL
+        bpl mem_slow
+        lda UCI_RESP
+mem_store:
         sta (ZP_DST_LO),y
-        inc ZP_PKT_PTR_LO
-        bne :+
-        inc ZP_PKT_PTR_HI
-:       inc ZP_DST_LO
+        inc ZP_DST_LO
         bne :+
         inc ZP_DST_HI
 :       lda ZP_RLE_LEN_LO
         bne :+
         dec ZP_RLE_LEN_HI
 :       dec ZP_RLE_LEN_LO
+        lda ZP_PKT_END_LO
+        bne :+
+        dec ZP_PKT_END_HI
+:       dec ZP_PKT_END_LO
         jmp mem_copy
+mem_slow:
+        jsr uci_raw_byte
+        bcc mem_store
 mem_done:
         dec ZP_CHUNKS
         jmp chunk_loop
@@ -745,7 +792,7 @@ rle_done:
         dec ZP_CHUNKS
         jmp chunk_loop
 rle_abort:
-        jmp main_loop
+        jmp read_finish
 
 rle_get_byte:
         lda ZP_RLE_LEN_LO
@@ -797,7 +844,7 @@ raster_done:
         dec ZP_CHUNKS
         jmp chunk_loop
 raster_abort:
-        jmp main_loop
+        jmp read_finish
 
 ; Stage SPRITE_LIST into back buffer $C700 (max 48 sprites); swapped in irq_vblank
 ; Format: count:u8, [x_lo:u8, y:u8, ptr:u8, color:u8, flags:u8] * count
@@ -834,7 +881,7 @@ sprites_done:
         dec ZP_CHUNKS
         jmp chunk_loop
 sprites_abort:
-        jmp main_loop
+        jmp read_finish
 
 ; Push packed 4-bit PCM nibble pairs into 1 KB ring buffer ($C900-$CCFF).
 ; count == 0 stops CIA2 Timer A NMI and silences $D418.
@@ -1141,12 +1188,12 @@ xrle_done:
         dec ZP_CHUNKS
         jmp chunk_loop
 xrle_abort:
-        jmp main_loop
+        jmp read_finish
 
 ; ============================================================================
 ; UCI Transaction Driver (main loop only)
 ; ============================================================================
-uci_transaction:
+uci_send_and_wait:
 uci_wait_idle:
         lda UCI_CTRL
         and #$08                ; ERROR
@@ -1189,20 +1236,17 @@ uci_send_done:
         lda #$01                ; PUSH_CMD
         sta UCI_CTRL
 
+uci_wait_block:
         lda #$00
-        sta ZP_PKT_PTR_LO
         sta ZP_TO_LO
         sta ZP_TO_HI
-        lda #$C3                ; write response starting at $C300 (max 512 B)
-        sta ZP_PKT_PTR_HI
         lda #$04                ; ~7.6 s timeout at 1 MHz (tolerates 3.11 slow READ)
         sta ZP_TO_OUTER
-
 uci_wait_resp:
         lda UCI_CTRL
         and #$30
         cmp #$20                ; Data Last (10) or Data More (11)
-        bcs uci_resp_ready
+        bcs uci_block_ready
         dec ZP_TO_LO
         bne uci_wait_resp
         dec ZP_TO_HI
@@ -1215,7 +1259,53 @@ uci_wait_reset:
         sta ZP_TO_LO
         sta ZP_TO_HI
         jmp uci_wait_resp
+uci_block_ready:
+        rts
 
+; Drain any remaining DATA_AV bytes, read STAT_AV into STAT_BUF, handle Data More, ACK Idle
+uci_drain_and_ack:
+uci_discard_data:
+        lda UCI_CTRL
+        bpl uci_discard_done
+        lda UCI_RESP
+        jmp uci_discard_data
+uci_discard_done:
+        lda #$00
+        sta ZP_STAT_LO
+uci_drain_stat:
+        lda UCI_CTRL
+        and #$40                ; STAT_AV
+        beq uci_drain_stat_done
+        lda ZP_STAT_LO
+        cmp #$1E
+        bcs uci_drain_stat_done
+        tax
+        lda UCI_STAT
+        sta STAT_BUF,x
+        inc ZP_STAT_LO
+        jmp uci_drain_stat
+uci_drain_stat_done:
+        lda UCI_CTRL
+        and #$30
+        cmp #$30                ; Data More?
+        bne uci_drain_final
+        lda #$02                ; DATA_ACC
+        sta UCI_CTRL
+        jsr uci_wait_block
+        jmp uci_discard_data
+uci_drain_final:
+        lda #$02                ; DATA_ACC -> Idle
+        sta UCI_CTRL
+        rts
+
+; Buffered UCI transaction (used for startup IDENTIFY, OPEN_UDP*, and send_hello)
+uci_transaction:
+        jsr uci_send_and_wait
+        lda #$00
+        sta ZP_PKT_PTR_LO
+        lda #$C3                ; write response starting at $C300 (max 512 B)
+        sta ZP_PKT_PTR_HI
+uci_buf_loop:
 uci_resp_ready:
         ; Fast direct-indexed drain into $C300 / $C400 (~18 cycles/byte vs ~34 indirect)
         lda ZP_PKT_PTR_HI
@@ -1279,12 +1369,8 @@ uci_status_done:
         bne uci_ack_final
         lda #$02                ; DATA_ACC
         sta UCI_CTRL
-        lda #$00
-        sta ZP_TO_LO
-        sta ZP_TO_HI
-        lda #$04
-        sta ZP_TO_OUTER
-        jmp uci_wait_resp
+        jsr uci_wait_block
+        jmp uci_resp_ready
 uci_ack_final:
         lda #$02                ; DATA_ACC -> Idle
         sta UCI_CTRL

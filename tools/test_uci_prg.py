@@ -251,14 +251,15 @@ class CPU:
             self.c = self.a & 1; self.a >>= 1; self.set_nz(self.a)
         elif op == 0x0A:  # ASL
             self.c = (self.a & 0x80) != 0; self.a = (self.a << 1) & 0xFF; self.set_nz(self.a)
-        elif op in (0xF0, 0xD0, 0x90, 0xB0, 0x30):  # relative branches
+        elif op in (0xF0, 0xD0, 0x90, 0xB0, 0x30, 0x10):  # relative branches
             offset = self.fetch()
             taken = (
                 self.z if op == 0xF0 else
                 not self.z if op == 0xD0 else
                 self.c if op == 0xB0 else
                 not self.c if op == 0x90 else
-                self.n
+                self.n if op == 0x30 else
+                not self.n
             )
             if taken:
                 self.pc = (self.pc + (offset - 256 if offset >= 128 else offset)) & 0xFFFF
