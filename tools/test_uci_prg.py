@@ -83,6 +83,7 @@ class CPU:
         if self.io:
             if self.io.vic.get("d019", 0) & 0x80: irq_req = True
             if self.io.uci.irq_asserted: irq_req = True
+            if self.io.cia1_flag & self.io.cia1_mask: irq_req = True
 
         if irq_req and not self.i:
             self.push(self.pc >> 8)
@@ -154,6 +155,11 @@ class CPU:
             s = self.a - imm - (0 if self.c else 1)
             self.c = s >= 0
             self.a = s & 0xFF; self.set_nz(self.a)
+        elif op == 0xE5:  # SBC zp
+            v = self.read(self.fetch())
+            s = self.a - v - (0 if self.c else 1)
+            self.c = s >= 0
+            self.a = s & 0xFF; self.set_nz(self.a)
         elif op == 0xC9:  # CMP imm
             v = self.a - self.fetch(); self.c = v >= 0; self.set_nz(v)
         elif op == 0xC5:  # CMP zp
@@ -166,6 +172,8 @@ class CPU:
             v = self.x - self.fetch(); self.c = v >= 0; self.set_nz(v)
         elif op == 0xC0:  # CPY imm
             v = self.y - self.fetch(); self.c = v >= 0; self.set_nz(v)
+        elif op == 0xC4:  # CPY zp
+            v = self.y - self.read(self.fetch()); self.c = v >= 0; self.set_nz(v)
         elif op == 0x29:  # AND imm
             self.a &= self.fetch(); self.set_nz(self.a)
         elif op == 0x25:  # AND zp
@@ -178,6 +186,8 @@ class CPU:
             self.a ^= self.fetch(); self.set_nz(self.a)
         elif op == 0xE6:  # INC zp
             zp = self.fetch(); v = (self.read(zp) + 1) & 0xFF; self.write(zp, v); self.set_nz(v)
+        elif op == 0xEE:  # INC abs
+            addr = self.fetch16(); v = (self.read(addr) + 1) & 0xFF; self.write(addr, v); self.set_nz(v)
         elif op == 0xC6:  # DEC zp
             zp = self.fetch(); v = (self.read(zp) - 1) & 0xFF; self.write(zp, v); self.set_nz(v)
         elif op == 0x18: self.c = False  # CLC
@@ -247,6 +257,7 @@ class UCIModel:
         self.commands = []
         self.sent_datagrams = []
         self.irq_asserted = False
+        self.cmd_irq_en = False
 
     def status_reg(self):
         s = self.state << 4
@@ -265,10 +276,13 @@ class UCIModel:
             if self.state in (2, 3):
                 self.data_queue.clear(); self.status_queue.clear()
                 self.state = 0
+                self.cmd_irq_en = False
+                self.irq_asserted = False
         if val & 0x01:  # PUSH_CMD
             if self.state != 0:
                 self.error = 1
                 return
+            self.cmd_irq_en = bool(val & 0x20)
             self._execute(bytes(self.cmd))
             self.cmd.clear()
 
@@ -276,6 +290,8 @@ class UCIModel:
         self.data_queue = bytearray(data)
         self.status_queue = bytearray(status + b"\x00")
         self.state = 2  # Data Last
+        if self.cmd_irq_en:
+            self.irq_asserted = True
 
     def _execute(self, cmd):
         self.commands.append(cmd.hex())
@@ -337,23 +353,34 @@ class IO:
     def __init__(self, uci, mem, id_byte=0xC9):
         self.uci = uci
         self.border = 0
+        self.bg0 = 0
         self.status_overreads = 0
         view = memoryview(mem)
         self.screen = view[0x0400:0x0800]  # live view of screen RAM
         self.color = view[0xD800:0xDC00]   # live view of color RAM
         self.sid = view[0xD400:0xD419]     # live view of SID registers
         self.vic = {}
+        # Model CIA1/CIA2 ICR interrupt masks (C64 boots with CIA1 Timer A IRQ enabled)
+        self.cia1_mask = 0x01
+        self.cia1_flag = 0x00
+        self.cia2_mask = 0x00
+        self.cia2_flag = 0x00
         self.read_hooks = {
             0xDF1C: self._uci_ctrl_read,
             0xDF1D: lambda: id_byte,
             0xDF1E: self._uci_data,
             0xDF1F: self._uci_status,
+            0xDC0D: self._cia1_icr_read,
+            0xDD0D: self._cia2_icr_read,
         }
         self.write_hooks = {
             0xDF1C: self.uci.control_write,
             0xDF1D: self._uci_cmd,
+            0xDC0D: self._cia1_icr_write,
+            0xDD0D: self._cia2_icr_write,
             0xD020: lambda v: setattr(self, "border", v),
-            0xD021: lambda v: None,
+            0xD021: lambda v: setattr(self, "bg0", v),
+            0xD012: lambda v: self.vic.__setitem__("d012", v),
             0xD019: self._d019_write,
             0xD01A: lambda v: self.vic.__setitem__("d01a", v),
             0xDD00: lambda v: self.vic.__setitem__("dd00", v),
@@ -364,8 +391,30 @@ class IO:
         for r in range(25):
             self.write_hooks[0xD400 + r] = lambda v, idx=r: self.sid.__setitem__(idx, v)
 
+    def _cia1_icr_read(self):
+        v = self.cia1_flag | (0x80 if (self.cia1_flag & self.cia1_mask) else 0x00)
+        self.cia1_flag = 0x00
+        return v
+
+    def _cia1_icr_write(self, v):
+        if v & 0x80:
+            self.cia1_mask |= (v & 0x1F)
+        else:
+            self.cia1_mask &= ~(v & 0x1F)
+
+    def _cia2_icr_read(self):
+        v = self.cia2_flag | (0x80 if (self.cia2_flag & self.cia2_mask) else 0x00)
+        self.cia2_flag = 0x00
+        return v
+
+    def _cia2_icr_write(self, v):
+        if v & 0x80:
+            self.cia2_mask |= (v & 0x1F)
+        else:
+            self.cia2_mask &= ~(v & 0x1F)
+
     def _uci_ctrl_read(self):
-        self.uci.irq_asserted = False
+        # Reading $DF1C does NOT clear UCI IRQ per command_protocol.vhd
         return self.uci.status_reg()
 
     def _d019_write(self, v):
@@ -380,12 +429,16 @@ class IO:
             self.uci.cmd.append(v)
 
     def _uci_data(self):
+        self.uci.cmd_irq_en = False
+        self.uci.irq_asserted = False
         if self.uci.data_queue:
             v = self.uci.data_queue.pop(0)
             return v
         return 0x00
 
     def _uci_status(self):
+        self.uci.cmd_irq_en = False
+        self.uci.irq_asserted = False
         if not (self.uci.status_reg() & 0x40):
             self.status_overreads += 1
         if self.uci.status_queue:
@@ -424,6 +477,8 @@ def run(cpu, io, uci, max_steps=4000000):
             io.vic["d019"] = io.vic.get("d019", 0) | 0x01
             if io.vic.get("d01a", 0) & 0x01:
                 io.vic["d019"] |= 0x80 # master bit
+            # CIA1 Timer A tick (would hang if $DC0D wasn't cleared with $7F)
+            io.cia1_flag |= 0x01
         cpu.step()
         # Stop once the first READ_SOCKET transaction has completed back to Idle
         # and its status string has been displayed on row 4
@@ -447,11 +502,24 @@ def main():
     assert "LOCAL" in io.screen_text(0x045C, 6), "LOCAL mode label missing"
     assert "PORT=1900" in io.screen_text(0x0464, 9), "bound local port not displayed"
     assert io.screen_text(0x04AA, 12).rstrip() == "02,NO DATA", "status string has stale bytes"
+    assert cpu.cpu_port[1] == 0x35, f"expected $01=$35 (KERNAL/BASIC banked out), got ${cpu.cpu_port[1]:02X}"
+    assert io.cia1_mask == 0 and io.cia2_mask == 0, "CIA IRQs must be disabled before CLI"
+    assert io.vic.get("d01a", 0) & 0x01, "VIC raster IRQ not enabled"
+    assert not cpu.i, "CLI did not enable IRQs"
     print("[uci-test] UCI state machine, IDENTIFY, probe and OPEN_UDP_LOCAL: PASSED")
+
+    # Verify minimal vblank raster IRQ fires cleanly and increments heartbeat at $0427
+    hb_before = io.screen[0x0427 - 0x0400]
+    io.vic["d019"] = io.vic.get("d019", 0) | 0x81
+    io.cia1_flag |= 0x01  # must stay masked!
+    for _ in range(100):
+        cpu.step()
+    assert io.screen[0x0427 - 0x0400] == ((hb_before + 1) & 0xFF), "vblank raster IRQ did not increment $0427"
+    assert not (io.vic.get("d019", 0) & 0x81), "vblank raster IRQ did not ACK $D019"
+    print("[uci-test] Step A minimal vblank raster IRQ ($0427 heartbeat + $D019 ACK): PASSED")
 
     # Send PING datagram from a sender with source port 6400
     io.uci.incoming.append(build_packet(1, [chunk_ping(3)]))
-    io.uci.irq_asserted = True
     for _ in range(200000):
         cpu.step()
         if io.border == 3:
@@ -462,28 +530,135 @@ def main():
     assert "LOCAL" in io.screen_text(0x045C, 6), "PING clobbered UDP mode label"
     print("[uci-test] READ_SOCKET + PING chunk + PKT RX counter: PASSED")
 
-    # Send SID + MEM_WRITE + FLIP datagram in one packet
+    # Send SID + MEM_WRITE + FLIP + PING datagram in one packet.
+    # Verify BOTH SID and FLIP wait for irq_vblank (neither writes hardware in main loop),
+    # and verify the trailing PING runs (regression check for chunk_flip INX).
     regs = build_sid_registers(440.0)
     payload = b"HELLO FROM UCI UDP"
+    cpu.mem[0xDD00] = 0xC4  # upper 6 bits must be preserved by atomic FLIP
     pkt = build_packet(2, [
         chunk_sid_frame(regs),
         chunk_mem_write(0x0400 + 40 * 5, payload),
-        chunk_flip(0, 0x14),
+        chunk_flip(0, 0x14, d016=0x08, d011=0x9B),  # RST8 bit 7 must be masked off
+        chunk_ping(7),
     ])
     assert len(pkt) <= 250
     io.uci.incoming.append(pkt)
-    io.uci.irq_asserted = True
+    for _ in range(200000):
+        cpu.step()
+        if io.border == 7 and uci.state == 0:
+            break
+    assert io.border == 7, "chunk after FLIP did not execute (missing INX in chunk_flip?)"
+    assert bytes(io.sid) == bytes(25), "SID_FRAME bypassed ring buffer and wrote $D400 outside vblank IRQ"
+    assert "dd00" not in io.vic and "d018" not in io.vic, "FLIP bypassed vblank IRQ and wrote VIC in main loop"
+    assert io.screen_text(0x0400 + 40 * 5, len(payload)) == "HELLO FROM UCI UDP", "MEM_WRITE failed"
+    # Trigger one vblank raster IRQ to pop SID + apply FLIP atomically
+    io.vic["d019"] = io.vic.get("d019", 0) | 0x81
+    for _ in range(400):
+        cpu.step()
+        if bytes(io.sid) == regs and io.vic.get("d011") == 0x1B:
+            break
+    assert bytes(io.sid) == regs, "vblank IRQ did not pop SID_FRAME registers from $C000 ring buffer"
+    assert io.vic.get("dd00") == 0xC7, f"FLIP did not preserve upper $DD00 bits: {io.vic}"
+    assert io.vic.get("d018") == 0x14 and io.vic.get("d016") == 0x08, f"FLIP failed: {io.vic}"
+    assert io.vic.get("d011") == 0x1B, f"FLIP did not mask RST8 bit 7 of $D011: {io.vic}"
+    assert uci.error == 0 and uci.state == 0, "UCI state machine left non-Idle"
+    print("[uci-test] SID_FRAME ring buffer + atomic vblank FLIP ($DD00 preserve, RST8 mask) + trailing PING: PASSED")
+
+    # Verify SID ring buffer overflow protection & 8-bit wrap-around (12 pushed -> 10 kept, 2 dropped)
+    for n in range(12):
+        r = bytes([(n * 16 + j) & 0xFF for j in range(25)])
+        io.uci.incoming.append(build_packet(10 + n, [chunk_sid_frame(r)]))
+    for _ in range(1500000):
+        cpu.step()
+        if not io.uci.incoming and uci.state == 0:
+            for _ in range(5000):
+                cpu.step()
+            break
+    # Pop all queued frames one vblank IRQ at a time and check we get frames 0..9 in exact order
+    popped = []
+    for _ in range(12):
+        io.vic["d019"] = io.vic.get("d019", 0) | 0x81
+        for _ in range(400):
+            cpu.step()
+        popped.append(bytes(io.sid))
+    expected_0_to_9 = [bytes([(n * 16 + j) & 0xFF for j in range(25)]) for n in range(10)]
+    assert popped[:10] == expected_0_to_9, "SID ring buffer overflow corrupted queued frames"
+    # Frames 11 and 12 (indices 10, 11) must have left $D400 at frame 9 (buffer was empty)
+    assert popped[10] == expected_0_to_9[9] and popped[11] == expected_0_to_9[9], \
+        "SID ring buffer did not drop overflow frames cleanly"
+    # Push 2 more frames across the 255 -> 0 wrap boundary (tail/head now at 250)
+    wrap_frames = [bytes([(0xA0 + k * 7 + j) & 0xFF for j in range(25)]) for k in range(2)]
+    for k, r in enumerate(wrap_frames):
+        io.uci.incoming.append(build_packet(30 + k, [chunk_sid_frame(r)]))
     for _ in range(400000):
         cpu.step()
-        if (bytes(io.sid) == regs
-                and io.screen_text(0x0400 + 40 * 5, len(payload)) == "HELLO FROM UCI UDP"
-                and io.vic.get("dd00") == 3 and io.vic.get("d018") == 0x14):
+        if not io.uci.incoming and uci.state == 0:
+            for _ in range(5000):
+                cpu.step()
             break
-    assert bytes(io.sid) == regs, "SID_FRAME registers not written"
-    assert io.screen_text(0x0400 + 40 * 5, len(payload)) == "HELLO FROM UCI UDP", "MEM_WRITE failed"
-    assert io.vic.get("dd00") == 3 and io.vic.get("d018") == 0x14, f"FLIP failed: {io.vic}"
-    assert uci.error == 0 and uci.state == 0, "UCI state machine left non-Idle"
-    print("[uci-test] SID_FRAME + MEM_WRITE + FLIP chunks: PASSED")
+    for expected in wrap_frames:
+        io.vic["d019"] = io.vic.get("d019", 0) | 0x81
+        for _ in range(400):
+            cpu.step()
+        assert bytes(io.sid) == expected, "SID ring buffer wrap-around (255->0) corrupted data"
+    print("[uci-test] SID ring buffer overflow drop & 255->0 wrap-around: PASSED")
+
+    # Verify RASTER_LIST double-buffering, same-line coalescing, VIC clamping, and count=0 clear
+    raster_pkt = build_packet(40, [
+        chunk_raster_list([
+            (100, 0x20, 0x02),  # line 100: border = red
+            (100, 0x21, 0x06),  # line 100 (same line!): bg0 = blue
+            (180, 0x20, 0x05),  # line 180: border = green
+            (180, 0x35, 0xFF),  # out-of-range reg_lo >= $2F must be ignored
+        ]),
+        chunk_ping(1),  # trailing chunk must still execute after RASTER_LIST
+    ])
+    io.uci.incoming.append(raster_pkt)
+    for _ in range(200000):
+        cpu.step()
+        if io.border == 1 and uci.state == 0:
+            break
+    assert io.border == 1, "trailing PING after RASTER_LIST did not execute"
+    assert cpu.mem[0xC100] == 4 and cpu.mem[0xC200] == 0, "RASTER_LIST did not stage to back buffer $C100"
+    # Vblank swaps $C100 -> $C200 and arms irq_split at line 100
+    io.vic["d019"] = io.vic.get("d019", 0) | 0x81
+    for _ in range(300):
+        cpu.step()
+        if io.vic.get("d012") == 100:
+            break
+    assert cpu.mem[0xC200] == 4 and io.vic.get("d012") == 100, f"vblank did not arm line 100: {io.vic}"
+    # Fire line 100 -> must coalesce BOTH border=2 and bg0=6, and arm line 180
+    io.vic["d019"] = io.vic.get("d019", 0) | 0x81
+    for _ in range(300):
+        cpu.step()
+        if io.vic.get("d012") == 180:
+            break
+    assert io.border == 2 and io.bg0 == 6, f"same-line split failed: border={io.border} bg0={io.bg0}"
+    assert io.vic.get("d012") == 180, f"did not arm line 180: {io.vic}"
+    # Fire line 180 -> border=5, ignore reg_lo=$35, re-arm vblank at line 250 ($FA)
+    cpu.mem[0xD035] = 0xAA
+    io.vic["d019"] = io.vic.get("d019", 0) | 0x81
+    for _ in range(300):
+        cpu.step()
+        if io.vic.get("d012") == 0xFA:
+            break
+    assert io.border == 5, f"line 180 split failed: border={io.border}"
+    assert cpu.mem[0xD035] == 0xAA, "irq_split wrote past VIC-II ($D02E)!"
+    assert io.vic.get("d012") == 0xFA, f"irq_split did not re-arm vblank ($FA): {io.vic}"
+    # Send count=0 RASTER_LIST + trailing PING to clear the active split table cleanly
+    clear_pkt = build_packet(41, [chunk_raster_list([]), chunk_ping(4)])
+    io.uci.incoming.append(clear_pkt)
+    for _ in range(200000):
+        cpu.step()
+        if io.border == 4 and uci.state == 0:
+            break
+    assert io.border == 4, "trailing PING after empty RASTER_LIST did not execute"
+    io.vic["d019"] = io.vic.get("d019", 0) | 0x81
+    for _ in range(300):
+        cpu.step()
+    assert cpu.mem[0xC200] == 0 and io.vic.get("d012") == 0xFA, "empty RASTER_LIST did not clear $C200"
+    print("[uci-test] RASTER_LIST double-buffer, same-line coalescing, VIC clamp & clear: PASSED")
     print(f"[uci-test] Executed {cpu.cycles} 6502 cycles against spec-faithful UCI model. ALL PASSED!")
 
     # Older firmware without OPEN_UDP_LOCAL should fall back to OPEN_UDP ($03 $08)
@@ -496,7 +671,6 @@ def main():
         f"C64U-HELLO WRITE_SOCKET missing: {uci.commands}"
     assert b"C64U-HELLO" in uci.sent_datagrams, "C64U-HELLO datagram not sent"
     io.uci.incoming.append(build_packet(1, [chunk_ping(3)]))
-    io.uci.irq_asserted = True
     for _ in range(200000):
         cpu.step()
         if io.border == 3:
@@ -516,7 +690,8 @@ def main():
     cpu, io, uci = make_cpu(id_byte=0x49)
     run(cpu, io, uci)
     assert io.border == 5 and uci.commands[0] == "0301", "UCI ID $49 (IRQ active) rejected"
-    print("[uci-test] UCI ID $49 (IRQ active) acceptance: PASSED")
+    assert io.status_overreads == 0, f"read $DF1F {io.status_overreads} times with STAT_AV clear"
+    print("[uci-test] UCI ID $49 (IRQ active) acceptance + zero STAT_AV overreads: PASSED")
 
     # Catch crash if KERNAL mapped back in
     try:

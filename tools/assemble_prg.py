@@ -24,14 +24,14 @@ OPCODES = {
     "STX": {"zp": 0x86},
     "STY": {"zp": 0x84},
     "ADC": {"imm": 0x69},
-    "SBC": {"imm": 0xE9},
+    "SBC": {"imm": 0xE9, "zp": 0xE5},
     "CMP": {"imm": 0xC9, "zp": 0xC5, "abs": 0xCD, "abs,x": 0xDD},
     "CPX": {"imm": 0xE0},
-    "CPY": {"imm": 0xC0},
+    "CPY": {"imm": 0xC0, "zp": 0xC4},
     "AND": {"imm": 0x29, "zp": 0x25},
     "ORA": {"imm": 0x09, "zp": 0x05},
     "EOR": {"imm": 0x49},
-    "INC": {"zp": 0xE6},
+    "INC": {"zp": 0xE6, "abs": 0xEE},
     "DEC": {"zp": 0xC6},
     "BEQ": {"rel": 0xF0},
     "BNE": {"rel": 0xD0},
@@ -299,6 +299,7 @@ ZP_SID_TAIL = 0x16
 ZP_SPLIT_COUNT = 0x17
 ZP_SPLIT_IDX = 0x18
 ZP_IRQ_TMP = 0x19
+ZP_RASTER_READY = 0x1A
 
 UCI_CTRL = 0xDF1C
 UCI_CMD = 0xDF1D
@@ -332,7 +333,15 @@ def emit_startup(a: Asm) -> None:
     a.op("LDA", "#>label:irq_rti")
     a.op("STA", "$0315")
 
-    # Silence SID registers $D400-$D418
+    # Silence SID registers $D400-$D418 and reset SID/FLIP/RASTER state
+    a.op("LDA", "#$00")
+    a.op("STA", f"${ZP_SID_HEAD:02X}")
+    a.op("STA", f"${ZP_SID_TAIL:02X}")
+    a.op("STA", f"${ZP_FRAME_READY:02X}")
+    a.op("STA", f"${ZP_RASTER_READY:02X}")
+    a.op("STA", f"${ZP_SPLIT_COUNT:02X}")
+    a.op("STA", "$C100")  # RASTER_TABLE_BACK count = 0
+    a.op("STA", "$C200")  # RASTER_TABLE_FRONT count = 0
     a.op("LDX", "#$00")
     a.label("sid_clear")
     a.op("LDA", "#$00")
@@ -536,6 +545,33 @@ def emit_startup(a: Asm) -> None:
     a.op("LDA", f"${ZP_SOCK:02X}")
     a.op("JSR", "label:show_hex_a")
 
+    # Step A: arm minimal vblank raster IRQ (line 250, direct $FFFE/$FFFF, no KERNAL).
+    # Keep CIA1/CIA2 IRQs disabled so only VIC raster IRQ can fire.
+    a.op("LDA", "#$7F")
+    a.op("STA", "$DC0D")
+    a.op("STA", "$DD0D")
+    a.op("LDA", "$DC0D")
+    a.op("LDA", "$DD0D")
+    a.op("LDA", "#$35")
+    a.op("STA", "$01")  # bank out KERNAL & BASIC ROMs; keep I/O ($D000-$DFFF) mapped
+    a.op("LDA", "#<label:irq_vblank")
+    a.op("STA", "$FFFE")
+    a.op("LDA", "#>label:irq_vblank")
+    a.op("STA", "$FFFF")
+    a.op("LDA", "#<label:irq_rti")
+    a.op("STA", "$FFFA")
+    a.op("LDA", "#>label:irq_rti")
+    a.op("STA", "$FFFB")
+    a.op("LDA", "#$FA")  # raster line 250 (bottom border / vblank start)
+    a.op("STA", "$D012")
+    a.op("LDA", "$D011")
+    a.op("AND", "#$7F")  # clear raster compare bit 8
+    a.op("STA", "$D011")
+    a.op("LDA", "#$01")
+    a.op("STA", "$D019")  # clear pending VIC raster IRQ
+    a.op("STA", "$D01A")  # enable VIC raster IRQ
+    a.op("CLI")
+
 def emit_main_loop(a: Asm) -> None:
     # ------------------------------------------------------------------
     # Main loop: poll READ_SOCKET ($03 $10 <handle> $FA $00)
@@ -630,6 +666,8 @@ def emit_main_loop(a: Asm) -> None:
     a.op("BEQ", "label:chunk_mem")
     a.op("CMP", "#$04")
     a.op("BEQ", "label:chunk_flip")
+    a.op("CMP", "#$03")
+    a.op("BEQ", "label:chunk_raster")
     a.op("JMP", "label:main_loop")
 
 def emit_chunk_handlers(a: Asm) -> None:
@@ -650,18 +688,32 @@ def emit_chunk_handlers(a: Asm) -> None:
     a.op("DEC", f"${ZP_CHUNKS:02X}")
     a.op("JMP", "label:chunk_loop")
 
+    # Push 25 SID register bytes ($D400-$D418) into the 256-byte lock-free ring buffer
+    # at $C000. Popped 25 bytes/frame inside irq_vblank (AGENTS.md Rule #3).
     a.label("chunk_sid")
     a.op("INX")  # first of 25 SID register bytes
     a.op("TXA")
     a.op("PHA")
-    a.op("LDY", "#$00")
-    a.label("sid_copy")
+    # Lock-free full check: room exists if tail == head OR (tail - head) mod 256 >= 26
+    a.op("LDA", f"${ZP_SID_TAIL:02X}")
+    a.op("SEC")
+    a.op("SBC", f"${ZP_SID_HEAD:02X}")
+    a.op("BEQ", "label:sid_has_room")
+    a.op("CMP", "#$1A")
+    a.op("BCC", "label:sid_skip_push")
+    a.label("sid_has_room")
+    a.op("LDY", f"${ZP_SID_HEAD:02X}")
+    a.op("LDA", "#$19")
+    a.op("STA", f"${ZP_TMP:02X}")
+    a.label("sid_ring_copy")
     a.op("LDA", f"${RESP_BUF:04X},X")
-    a.op("STA", "$D400,Y")
+    a.op("STA", "$C000,Y")
     a.op("INX")
     a.op("INY")
-    a.op("CPY", "#$19")
-    a.op("BNE", "label:sid_copy")
+    a.op("DEC", f"${ZP_TMP:02X}")
+    a.op("BNE", "label:sid_ring_copy")
+    a.op("STY", f"${ZP_SID_HEAD:02X}")  # publish after all 25 bytes are written
+    a.label("sid_skip_push")
     a.op("PLA")
     a.op("CLC")
     a.op("ADC", "#$19")  # first_reg_offset + 25 = next chunk offset
@@ -702,23 +754,61 @@ def emit_chunk_handlers(a: Asm) -> None:
     a.op("DEC", f"${ZP_CHUNKS:02X}")
     a.op("JMP", "label:chunk_loop")
 
+    # Stage FLIP registers; applied atomically inside irq_vblank (AGENTS.md Rule #2).
     a.label("chunk_flip")
     a.op("INX")
     a.op("LDA", f"${RESP_BUF:04X},X")
-    a.op("EOR", "#$03")
-    a.op("AND", "#$03")
-    a.op("STA", "$DD00")
+    a.op("STA", f"${ZP_FLIP_BANK:02X}")
     a.op("INX")
     a.op("LDA", f"${RESP_BUF:04X},X")
-    a.op("STA", "$D018")
+    a.op("STA", f"${ZP_FLIP_D018:02X}")
     a.op("INX")
     a.op("LDA", f"${RESP_BUF:04X},X")
-    a.op("STA", "$D016")
+    a.op("STA", f"${ZP_FLIP_D016:02X}")
     a.op("INX")
     a.op("LDA", f"${RESP_BUF:04X},X")
-    a.op("STA", "$D011")
+    a.op("STA", f"${ZP_FLIP_D011:02X}")
+    a.op("INX")  # advance past d011 to next chunk ID
+    a.op("LDA", "#$01")
+    a.op("STA", f"${ZP_FRAME_READY:02X}")  # publish after all 4 bytes are staged
     a.op("DEC", f"${ZP_CHUNKS:02X}")
     a.op("JMP", "label:chunk_loop")
+
+    # Stage RASTER_LIST chunk into back buffer $C100; swapped to front buffer $C200
+    # inside irq_vblank (works both standalone and paired with FLIP).
+    # Format: count:u8, [line:u8, reg_lo:u8, val:u8] * count (max 80 entries).
+    a.label("chunk_raster")
+    a.op("INX")  # -> count
+    a.op("LDA", f"${RESP_BUF:04X},X")
+    a.op("CMP", "#$51")  # max 80 entries (1 + 80*3 = 241 bytes <= 256)
+    a.op("BCS", "label:raster_abort")
+    a.op("STA", f"${ZP_TMP:02X}")
+    a.op("STA", "$C100")
+    a.op("BEQ", "label:raster_done")  # count == 0 clears active split table on next vblank
+    a.op("LDY", "#$01")
+    a.label("raster_copy")
+    a.op("INX")
+    a.op("LDA", f"${RESP_BUF:04X},X")  # line
+    a.op("STA", "$C100,Y")
+    a.op("INY")
+    a.op("INX")
+    a.op("LDA", f"${RESP_BUF:04X},X")  # reg_lo
+    a.op("STA", "$C100,Y")
+    a.op("INY")
+    a.op("INX")
+    a.op("LDA", f"${RESP_BUF:04X},X")  # val
+    a.op("STA", "$C100,Y")
+    a.op("INY")
+    a.op("DEC", f"${ZP_TMP:02X}")
+    a.op("BNE", "label:raster_copy")
+    a.label("raster_done")
+    a.op("LDA", "#$01")
+    a.op("STA", f"${ZP_RASTER_READY:02X}")  # publish after entire table is staged
+    a.op("INX")  # advance past last byte to next chunk ID
+    a.op("DEC", f"${ZP_CHUNKS:02X}")
+    a.op("JMP", "label:chunk_loop")
+    a.label("raster_abort")
+    a.op("JMP", "label:main_loop")
 
 def emit_uci_driver(a: Asm) -> None:
     # ------------------------------------------------------------------
@@ -961,60 +1051,61 @@ def emit_helpers(a: Asm) -> None:
     a.op("JSR", "label:copy_ascii")
     a.op("RTS")
 
+    # Vblank raster IRQ (line 250):
+    #   - Idle (no SID, no FLIP): ~54 cycles incl. 7-cycle entry
+    #   - Pop 25 SID bytes (unrolled): +~254 cycles
+    #   - Atomic FLIP ($DD00/$D018/$D016/$D011): +~55 cycles
+    # Never touches UCI ($DF1C-$DF1F) — see AGENTS.md Rule #1.
     a.label("irq_vblank")
-    a.op("PHA")
-    a.op("TXA")
-    a.op("PHA")
-    a.op("TYA")
-    a.op("PHA")
+    a.op("PHA")             # 3
+    a.op("TYA")             # 2
+    a.op("PHA")             # 3
+    a.op("LDA", "#$01")     # 2
+    a.op("STA", "$D019")    # 4 - ACK VIC raster IRQ
+    a.op("INC", "$0427")    # 6 - 50/60 Hz visual heartbeat at row 0, col 39
 
-    a.op("LDA", f"${UCI_CTRL:04X}")  # Read $DF1C to ACK any Ultimate II+ UCI IRQs!
-    a.op("LDA", "#$01")
-    a.op("STA", "$D019")  # ACK VIC IRQ
-    
-    # 1. Pop SID ring buffer
-    a.op("LDA", f"${ZP_SID_HEAD:02X}")
-    a.op("CMP", f"${ZP_SID_TAIL:02X}")
-    a.op("BEQ", "label:skip_sid")
-    a.op("LDY", f"${ZP_SID_TAIL:02X}")
-    a.op("LDX", "#$00")
-    a.label("sid_pop_loop")
-    a.op("LDA", "$C000,Y")
-    a.op("STA", "$D400,X")
-    a.op("INY")
-    a.op("INX")
-    a.op("CPX", "#$19")
-    a.op("BNE", "label:sid_pop_loop")
-    a.op("STY", f"${ZP_SID_TAIL:02X}")
-    a.label("skip_sid")
+    # 1. Pop 25 bytes from $C000 ring buffer to SID $D400-$D418 if a frame is queued
+    a.op("LDY", f"${ZP_SID_TAIL:02X}")  # 3
+    a.op("CPY", f"${ZP_SID_HEAD:02X}")  # 3
+    a.op("BEQ", "label:irq_sid_done")   # 2 (3 taken)
+    for r in range(25):
+        a.op("LDA", "$C000,Y")          # 4 (page-aligned, never crosses)
+        a.op("STA", f"${0xD400 + r:04X}")  # 4
+        a.op("INY")                     # 2
+    a.op("STY", f"${ZP_SID_TAIL:02X}")  # 3
+    a.label("irq_sid_done")
 
-    # 2. Check for FLIP
-    a.op("LDA", f"${ZP_FRAME_READY:02X}")
-    a.op("BEQ", "label:skip_flip")
-    
-    a.op("LDA", f"${ZP_FLIP_BANK:02X}")
-    a.op("EOR", "#$03")
-    a.op("AND", "#$03")
-    a.op("STA", f"${ZP_IRQ_TMP:02X}")
-    a.op("LDA", "$DD00")
-    a.op("AND", "#$FC")
-    a.op("ORA", f"${ZP_IRQ_TMP:02X}")
-    a.op("STA", "$DD00")
-    a.op("LDA", f"${ZP_FLIP_D018:02X}")
-    a.op("STA", "$D018")
-    a.op("LDA", f"${ZP_FLIP_D016:02X}")
-    a.op("STA", "$D016")
-    a.op("LDA", f"${ZP_FLIP_D011:02X}")
-    a.op("STA", "$D011")
-    
-    # Copy RASTER_TABLE_BACK ($C100) to RASTER_TABLE_FRONT ($C200)
-    a.op("LDY", "#$00")
+    # 2. Apply staged VIC bank/screen flip atomically on vblank
+    a.op("LDA", f"${ZP_FRAME_READY:02X}")  # 3
+    a.op("BEQ", "label:irq_flip_done")     # 2 (3 taken)
+    a.op("LDA", f"${ZP_FLIP_BANK:02X}")    # 3
+    a.op("EOR", "#$03")                    # 2
+    a.op("AND", "#$03")                    # 2
+    a.op("STA", f"${ZP_IRQ_TMP:02X}")      # 3
+    a.op("LDA", "$DD00")                   # 4 - preserve upper 6 bits (IEC lines)
+    a.op("AND", "#$FC")                    # 2
+    a.op("ORA", f"${ZP_IRQ_TMP:02X}")      # 3
+    a.op("STA", "$DD00")                   # 4
+    a.op("LDA", f"${ZP_FLIP_D018:02X}")    # 3
+    a.op("STA", "$D018")                   # 4
+    a.op("LDA", f"${ZP_FLIP_D016:02X}")    # 3
+    a.op("STA", "$D016")                   # 4
+    a.op("LDA", f"${ZP_FLIP_D011:02X}")    # 3
+    a.op("AND", "#$7F")                    # 2 - keep RST8=0 so line 250 IRQ stays armed
+    a.op("STA", "$D011")                   # 4
+    a.op("LDA", "#$00")                    # 2
+    a.op("STA", f"${ZP_FRAME_READY:02X}")  # 3
+    a.label("irq_flip_done")
+
+    # 3. Swap double-buffered RASTER_LIST ($C100 -> $C200) if a new table is staged
+    a.op("LDA", f"${ZP_RASTER_READY:02X}")
+    a.op("BEQ", "label:irq_raster_copy_done")
     a.op("LDA", "$C100")
     a.op("STA", "$C200")
-    a.op("BEQ", "label:flip_raster_done")
+    a.op("BEQ", "label:irq_raster_pub_done")
     a.op("STA", f"${ZP_IRQ_TMP:02X}")
-    a.label("flip_raster_loop")
-    a.op("INY")
+    a.op("LDY", "#$01")
+    a.label("irq_raster_copy_loop")
     a.op("LDA", "$C100,Y")
     a.op("STA", "$C200,Y")
     a.op("INY")
@@ -1023,23 +1114,21 @@ def emit_helpers(a: Asm) -> None:
     a.op("INY")
     a.op("LDA", "$C100,Y")
     a.op("STA", "$C200,Y")
+    a.op("INY")
     a.op("DEC", f"${ZP_IRQ_TMP:02X}")
-    a.op("BNE", "label:flip_raster_loop")
-    a.label("flip_raster_done")
-    
+    a.op("BNE", "label:irq_raster_copy_loop")
+    a.label("irq_raster_pub_done")
     a.op("LDA", "#$00")
-    a.op("STA", f"${ZP_FRAME_READY:02X}")
-    a.op("STA", "$C100")  # Clear back buffer so it doesn't trigger again unless sent
-    a.label("skip_flip")
+    a.op("STA", f"${ZP_RASTER_READY:02X}")
+    a.label("irq_raster_copy_done")
 
-    # 3. Setup first raster split
+    # 4. Arm first mid-screen raster split if $C200 front buffer is non-empty
     a.op("LDA", "$C200")
-    a.op("BEQ", "label:no_splits")
+    a.op("BEQ", "label:irq_no_splits")
     a.op("STA", f"${ZP_SPLIT_COUNT:02X}")
     a.op("LDA", "#$01")
     a.op("STA", f"${ZP_SPLIT_IDX:02X}")
-    a.op("LDX", f"${ZP_SPLIT_IDX:02X}")
-    a.op("LDA", "$C200,X")
+    a.op("LDA", "$C201")  # first split line
     a.op("STA", "$D012")
     a.op("LDA", "$D011")
     a.op("AND", "#$7F")
@@ -1048,45 +1137,57 @@ def emit_helpers(a: Asm) -> None:
     a.op("STA", "$FFFE")
     a.op("LDA", "#>label:irq_split")
     a.op("STA", "$FFFF")
-    a.label("no_splits")
-    a.op("JMP", "label:irq_return")
+    a.label("irq_no_splits")
 
+    a.op("PLA")             # 4
+    a.op("TAY")             # 2
+    a.op("PLA")             # 4
+    a.op("RTI")             # 6
+
+    # Mid-screen raster split dispatcher:
+    #   - Single split: ~83 cycles incl. 7-cycle entry
+    #   - Coalesces consecutive entries on the same scanline in one IRQ.
+    # Never touches UCI ($DF1C-$DF1F) — see AGENTS.md Rule #1.
     a.label("irq_split")
     a.op("PHA")
     a.op("TXA")
     a.op("PHA")
     a.op("TYA")
     a.op("PHA")
-
-    a.op("LDA", f"${UCI_CTRL:04X}")  # ACK UCI IRQ
     a.op("LDA", "#$01")
-    a.op("STA", "$D019")
+    a.op("STA", "$D019")           # ACK VIC raster IRQ
     a.op("LDX", f"${ZP_SPLIT_IDX:02X}")
-    a.op("INX")
+    a.op("LDA", "$C200,X")         # current split line
+    a.op("STA", f"${ZP_IRQ_TMP:02X}")
+    a.label("irq_split_same_line")
+    a.op("INX")                    # -> reg_lo
     a.op("LDY", "$C200,X")
-    a.op("INX")
+    a.op("INX")                    # -> val
     a.op("LDA", "$C200,X")
+    a.op("CPY", "#$2F")            # clamp writes to VIC-II ($D000-$D02E)
+    a.op("BCS", "label:irq_split_skip")
     a.op("STA", "$D000,Y")
-    a.op("INX")
-    a.op("STX", f"${ZP_SPLIT_IDX:02X}")
+    a.label("irq_split_skip")
+    a.op("INX")                    # -> next entry's line
     a.op("DEC", f"${ZP_SPLIT_COUNT:02X}")
-    a.op("BEQ", "label:splits_done")
+    a.op("BEQ", "label:irq_splits_done")
     a.op("LDA", "$C200,X")
+    a.op("CMP", f"${ZP_IRQ_TMP:02X}")
+    a.op("BEQ", "label:irq_split_same_line")
     a.op("STA", "$D012")
-    a.op("JMP", "label:irq_return")
-    a.label("splits_done")
+    a.op("STX", f"${ZP_SPLIT_IDX:02X}")
+    a.op("JMP", "label:irq_split_exit")
+    a.label("irq_splits_done")
     a.op("LDA", "#<label:irq_vblank")
     a.op("STA", "$FFFE")
     a.op("LDA", "#>label:irq_vblank")
     a.op("STA", "$FFFF")
-    a.op("LDA", "#$FA")
+    a.op("LDA", "#$FA")            # re-arm vblank at line 250
     a.op("STA", "$D012")
     a.op("LDA", "$D011")
     a.op("AND", "#$7F")
     a.op("STA", "$D011")
-    a.op("JMP", "label:irq_return")
-
-    a.label("irq_return")
+    a.label("irq_split_exit")
     a.op("PLA")
     a.op("TAY")
     a.op("PLA")

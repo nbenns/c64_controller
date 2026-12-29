@@ -205,6 +205,7 @@ def main() -> None:
     parser.add_argument("--ping", action="store_true", help="Send PING datagrams")
     parser.add_argument("--stream-audio", action="store_true", help="Stream real-time SID audio frames")
     parser.add_argument("--stream-text", action="store_true", help="Stream double-buffered text frames")
+    parser.add_argument("--stream-copper", action="store_true", help="Stream animated RASTER_LIST copper bars")
     parser.add_argument("--token", type=int, default=0x05, help="PING token value for border color")
     parser.add_argument("--wait-hello", action="store_true",
                         help="Wait up to 10s for C64U-HELLO (firmware < 3.16 ephemeral local port)")
@@ -255,6 +256,40 @@ def main() -> None:
                 break
             learn_hello()
             time.sleep(min(0.02, remaining))
+
+    if args.stream_copper:
+        import math
+        print(f"[streamer] Streaming animated RASTER_LIST copper bars to {target[0]}:{target[1]} (50 fps)...")
+        # Classic symmetric copper gradient (dark -> bright -> dark)
+        bar_colors = [6, 14, 3, 1, 3, 14, 6, 0]
+        seq = 0
+        try:
+            for frame in range(500):  # ~10 seconds
+                learn_hello()
+                base_line = int(125 + 45 * math.sin(frame * 0.08))
+                entries = []
+                for i, col in enumerate(bar_colors):
+                    line = base_line + i * 4
+                    entries.append((line, 0x20, col))  # $D020 border
+                    entries.append((line, 0x21, col))  # $D021 background (same-line coalesced!)
+                # Restore default idle border (green) & bg0 (black) below the bar
+                restore_line = base_line + len(bar_colors) * 4
+                entries.append((restore_line, 0x20, 0x05))
+                entries.append((restore_line, 0x21, 0x00))
+
+                pkt = build_packet(seq, [chunk_raster_list(entries)])
+                if args.dry_run:
+                    print(f"[dry-run] frame={frame} line={base_line} splits={len(entries)} len={len(pkt)}")
+                else:
+                    sock.sendto(pkt, target)
+                seq = (seq + 1) & 0xFF
+                sleep_polling(0.02)
+        except KeyboardInterrupt:
+            print("[streamer] Copper bar streaming stopped.")
+        finally:
+            if not args.dry_run:
+                sock.sendto(build_packet(seq, [chunk_raster_list([]), chunk_ping(0x05)]), target)
+        return
 
     if args.stream_text:
         print(f"[streamer] Streaming double-buffered text frames to {target[0]}:{target[1]}...")
