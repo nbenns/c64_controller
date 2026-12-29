@@ -22,7 +22,76 @@ from tools.test_uci_prg import load_symbols
 C_HEADER = os.path.join(PROJECT_ROOT, "host", "c", "include", "c64_streamer.h")
 PY_PROTOCOL = os.path.join(PROJECT_ROOT, "host", "protocol.py")
 PROTOCOL_MD = os.path.join(PROJECT_ROOT, "docs", "PROTOCOL.md")
+MEMORY_MAP_MD = os.path.join(PROJECT_ROOT, "docs", "MEMORY_MAP.md")
 PRG_PATH = os.path.join(PROJECT_ROOT, "c64", "engine.prg")
+
+
+def parse_memory_map_md(path: str) -> list[tuple[int, int, str]]:
+    """Parse ``| `$START`–`$END` | ... | purpose |`` rows from docs/MEMORY_MAP.md."""
+    pat = re.compile(r"^\|\s*`\$([0-9A-Fa-f]+)`[–-]`\$([0-9A-Fa-f]+)`\s*\|[^|]*\|\s*([^|]+)\|")
+    out: list[tuple[int, int, str]] = []
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            m = pat.match(line)
+            if m:
+                out.append((int(m.group(1), 16), int(m.group(2), 16), m.group(3).strip()))
+    return out
+
+
+def check_docs_and_host_addresses(sym: dict[str, int]) -> list[str]:
+    """Assert zp.inc buffers and host Python address constants match docs/MEMORY_MAP.md."""
+    errs: list[str] = []
+    doc_rows = parse_memory_map_md(MEMORY_MAP_MD)
+    by_start = {start: (end, desc) for start, end, desc in doc_rows}
+
+    expected_doc_buffers = {
+        "SID_RING_BUF": (sym["SID_RING_BUF"], sym["SID_RING_BUF"] + 0xFF),
+        "RASTER_BACK": (sym["RASTER_BACK"], sym["RASTER_BACK"] + 0xFF),
+        "RASTER_FRONT": (sym["RASTER_FRONT"], sym["RASTER_FRONT"] + 0xFF),
+        "RESP_BUF": (sym["RESP_BUF"], sym["RESP_BUF"] + 0x1FF),
+        "STAT_BUF": (sym["STAT_BUF"], sym["STAT_BUF"] + 0x1F),
+        "CMD_BUF": (sym["CMD_BUF"], sym["CMD_BUF"] + 0x1F),
+        "SPR_BACK": (sym["SPR_BACK"], sym["SPR_BACK"] + 0xFF),
+        "SPR_FRONT": (sym["SPR_FRONT"], sym["SPR_FRONT"] + 0xFF),
+        "DIGI_RING": (sym["DIGI_RING_START"] << 8, (sym["DIGI_RING_END"] << 8) - 1),
+    }
+    for name, (start, end) in expected_doc_buffers.items():
+        if start not in by_start:
+            errs.append(f"Buffer {name} start ${start:04X} missing from docs/MEMORY_MAP.md")
+        elif by_start[start][0] != end:
+            errs.append(
+                f"Buffer {name} end mismatch: code=${start:04X}–${end:04X}, "
+                f"docs=${start:04X}–${by_start[start][0]:04X}"
+            )
+
+    # Verify host Python video/demo/sprite constants match the documented memory layout
+    from host import bitmap, demo, protocol, video_codec
+
+    host_checks = [
+        ("bitmap.BITMAP_BANKS[0]", bitmap.BITMAP_BANKS[0], (1, 0x4000, 0x6000)),
+        ("bitmap.BITMAP_BANKS[1]", bitmap.BITMAP_BANKS[1], (2, 0x8000, 0xA000)),
+        ("bitmap.COLOR_RAM_ADDR", bitmap.COLOR_RAM_ADDR, 0xD800),
+        ("bitmap.BG0_REG_ADDR", bitmap.BG0_REG_ADDR, 0xD021),
+        ("video_codec.QUARTER_SCR_ADDR", video_codec.QUARTER_SCR_ADDR, 0x3000),
+        ("video_codec.QUARTER_CHR_ADDR", video_codec.QUARTER_CHR_ADDR, 0x3800),
+        ("video_codec.COLOR_SCR_ADDR", video_codec.COLOR_SCR_ADDR, 0x3000),
+        ("video_codec.COLOR_RAM_ADDR", video_codec.COLOR_RAM_ADDR, 0xD800),
+        ("video_codec.HIRES_SCR_ADDR", video_codec.HIRES_SCR_ADDR, 0x4000),
+        ("video_codec.HIRES_BMP_ADDR", video_codec.HIRES_BMP_ADDR, 0x6000),
+        ("demo.BUF_A_SCREEN", demo.BUF_A_SCREEN, 0x3000),
+        ("demo.BUF_B_SCREEN", demo.BUF_B_SCREEN, 0x3400),
+        ("protocol.SPRITE_SHAPE_ADDR", protocol.SPRITE_SHAPE_ADDR, 0x3800),
+    ]
+    for label, actual, expected in host_checks:
+        if actual != expected:
+            errs.append(f"Host constant {label} = {actual!r}, expected {expected!r}")
+
+    # Verify Bank 1 ($4000) and Bank 2 ($8000) are documented in MEMORY_MAP.md
+    for bank_start, bank_end in ((0x3000, 0x33E7), (0x3400, 0x37E7), (0x3800, 0x3FFF), (0x4000, 0x7FFF), (0x8000, 0xBFFF)):
+        if bank_start not in by_start or by_start[bank_start][0] != bank_end:
+            errs.append(f"Expected region ${bank_start:04X}–${bank_end:04X} missing/mismatched in docs/MEMORY_MAP.md")
+
+    return errs
 
 
 def parse_c_chunks(path: str) -> dict[str, int]:
@@ -130,6 +199,7 @@ def main() -> int:
     sym = load_symbols()
     errs.extend(check_zero_page(sym))
     errs.extend(check_memory_map(sym))
+    errs.extend(check_docs_and_host_addresses(sym))
     if errs:
         for e in errs:
             print(f"[consistency] FAIL: {e}", file=sys.stderr)
@@ -137,7 +207,7 @@ def main() -> int:
     zp_count = sum(1 for k in sym if k.startswith("ZP_"))
     n_chunks = len(parse_c_chunks(C_HEADER))
     print(f"[consistency] Verified {n_chunks} chunk IDs (C/Python/PROTOCOL.md), "
-          f"{zp_count} unique ZP symbols, and 9 non-overlapping RAM buffers: PASSED!")
+          f"{zp_count} unique ZP symbols, 9 RAM buffers, docs/MEMORY_MAP.md & host constants: PASSED!")
     return 0
 
 

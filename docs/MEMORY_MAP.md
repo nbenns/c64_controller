@@ -9,7 +9,7 @@
 | `$1000`–`$1FFF` | 4 KB | VIC-II Bank 0 Character ROM shadow (always visible to VIC-II in Bank 0) |
 | `$3000`–`$33E7` | 1 KB | **Demo Screen Buffer A** (`$D018 = $C4`, used by `host/demo.py` with ROM charset) |
 | `$3400`–`$37E7` | 1 KB | **Demo Screen Buffer B** (`$D018 = $D4`, used by `host/demo.py` with ROM charset) |
-| `$3800`–`$3FFF` | 2 KB | **Sprite Shape RAM (Bank 0):** up to 32 sprites × 64 B (`ptr = $E0..$FF`) |
+| `$3800`–`$3FFF` | 2 KB | **Sprite Shape RAM / Custom Charset (Bank 0):** up to 32 sprites × 64 B (`ptr = $E0..$FF`) or `av_stream.py` charset (`$D018 = $CE`) |
 | `$4000`–`$7FFF` | 16 KB | **VIC Bank 1** (Full-screen Bitmap A: screen `$4000`, bitmap `$6000`–`$7F3F`) |
 | `$8000`–`$BFFF` | 16 KB | **VIC Bank 2** (Full-screen Bitmap B: screen `$8000`, bitmap `$A000`–`$BF3F`) |
 | `$C000`–`$C0FF` | 256 B | **SID Audio Ring Buffer** (page-aligned, 10×25 B lock-free SPSC slots) |
@@ -22,6 +22,6 @@
 | `$C800`–`$C8FF` | 256 B | **Sprite Multiplex Table (Front Buffer)** (swapped from `$C700` on vblank) |
 | `$C900`–`$CCFF` | 1 KB | **Digi PCM Audio Ring Buffer** (2,048 packed 4-bit samples, CIA2 NMI ~3.5 kHz) |
 | `$D000`–`$DFFF` | 4 KB | I/O Space (VIC-II `$D000`, SID `$D400`, Color RAM `$D800`, CIA `$DC00/$DD00`, UCI `$DF1C–$DF1F`) |
-| `$FFFA`–`$FFFF` | 6 B | Direct NMI (`RTI`) and IRQ (`irq_vblank` / `irq_split`) vectors (`$01 = $35`) |
+| `$FFFA`–`$FFFF` | 6 B | Direct NMI (`irq_rti` / `nmi_digi`) and IRQ (`irq_vblank` / `irq_raster`) vectors (`$01 = $35`) |
 
 > Note: After opening the UDP socket, the engine disables CIA1/CIA2 IRQs (`$DC0D`/`$DD0D = $7F`) and writes `$01 = $35` to bank out BASIC and KERNAL ROMs while keeping I/O (`$D000`–`$DFFF`) mapped in.
