@@ -110,6 +110,12 @@ def verify_udp_integration() -> bool:
     return res.returncode == 0
 
 
+def verify_consistency() -> bool:
+    print("[verify] Checking cross-language chunk IDs, ZP overlaps & memory map...")
+    res = subprocess.run([sys.executable, os.path.join(PROJECT_ROOT, "tools", "check_consistency.py")])
+    return res.returncode == 0
+
+
 def verify_uci_prg() -> bool:
     print("[verify] Executing c64/engine.prg on 6502 against UCI Network Target model...")
     res = subprocess.run([sys.executable, os.path.join(PROJECT_ROOT, "tools", "test_uci_prg.py")])
@@ -129,6 +135,10 @@ def main() -> None:
     step1 = assemble_c64_prg()
     if not step1:
         print("[FAIL] Assembly step failed.")
+        sys.exit(1)
+
+    if not verify_consistency():
+        print("[FAIL] Consistency check failed.")
         sys.exit(1)
 
     step2 = verify_udp_integration()

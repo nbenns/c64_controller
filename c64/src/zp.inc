@@ -1,5 +1,5 @@
 ; ----------------------------------------------------------------------------
-; Zero Page Allocations ($02-$2A, $F0-$F9; $FB-$FE kept free)
+; Zero Page Allocations ($02-$42, $F0-$F9; $FB-$FE kept free)
 ; ----------------------------------------------------------------------------
 ZP_CMD_LEN      = $02
 ZP_STAT_LO      = $04
@@ -94,7 +94,7 @@ UCI_STAT        = $DF1F
 SID_RING_BUF    = $C000 ; 256 B (10 x 25-byte SPSC frames)
 RASTER_BACK     = $C100 ; 256 B (count + up to 80 [line, reg_lo, val])
 RASTER_FRONT    = $C200 ; 256 B (swapped from $C100 on vblank)
-RESP_BUF        = $C300 ; 512 B (READ_SOCKET max 508 B + 2 B length prefix)
+RESP_BUF        = $C300 ; 512 B (startup control responses; READ_SOCKET is zero-copy)
 STAT_BUF        = $C500 ; 32 B  (NUL-terminated ASCII status string)
 CMD_BUF         = $C600 ; 32 B  (UCI command construction buffer)
 SPR_BACK        = $C700 ; 256 B (count + up to 48 [x_lo, y, ptr, color, flags])
