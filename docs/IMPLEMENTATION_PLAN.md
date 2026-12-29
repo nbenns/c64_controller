@@ -7,12 +7,12 @@ Host protocol generation is implemented in a portable C library (`host/c/include
 ---
 
 ## Increment 1: Protocol Headers, Host C Library Skeleton, UCI Handshake & Ping (Milestone 1)
-- **Host Side (`host/c/` & `host/streamer.py`):**
+- **Host Side (`host/c/` & `host/python/streamer.py`):**
   - Implement portable C streamer library (`host/c/include/c64_streamer.h`, `host/c/src/c64_streamer.c`).
   - Implement C API functions: `c64_packet_init()`, `c64_packet_add_ping()`, `c64_streamer_create()`, `c64_streamer_send()`.
-  - Provide Python wrapper (`host/streamer.py`) loading `libc64streamer` via `ctypes` (with pure Python fallback for environments without GCC).
+  - Provide Python wrapper (`host/python/streamer.py`) loading `libc64streamer` via `ctypes` (required; no pure-Python fallback) and matching Rust crate (`host/rust/`).
   - Add CLI arguments: `--host`, `--port`, `--ping`, `--token`, `--dry-run`, `--test`.
-  - Add automated serialization test harness (`python3 host/streamer.py --test` and C test binary `host/c/tests/test_streamer`).
+  - Add automated serialization test harness (`python3 host/python/streamer.py --test` and C test binary `host/c/tests/test_streamer`).
 - **C64 Side (`c64/`):**
   - Create memory map header (`c64/include/memory_map.h`).
   - Create wire protocol header (`c64/include/protocol.h`).
@@ -26,7 +26,7 @@ Host protocol generation is implemented in a portable C library (`host/c/include
 ---
 
 ## Increment 2: SID Audio Ring Buffer & Real-Time Audio Streaming (Milestone 2)
-- **Host Side (`host/c/` & `host/streamer.py`):**
+- **Host Side (`host/c/` & `host/python/streamer.py`):**
   - Add `c64_packet_add_sid_frame(buf, max_len, regs[25])` to C library.
   - Expose C function to Python ctypes wrapper.
   - Add procedural SID test tone generator in Python/C (`--stream-audio`).
@@ -35,13 +35,13 @@ Host protocol generation is implemented in a portable C library (`host/c/include
   - Allocate 256-byte page-aligned FIFO ring buffer at `$C000`.
   - Implement top-of-frame VBLANK raster IRQ (50 Hz PAL / 60 Hz NTSC) that pops 25 bytes and updates `$D400`–`$D418`.
 - **Verification & Test:**
-  - Host test: `python3 host/streamer.py --dry-run --stream-audio` verifies packet framing.
+  - Host test: `python3 host/python/streamer.py --dry-run --stream-audio` verifies packet framing.
   - C64 test: Ring buffer push/pop unit checks; audio playback on real hardware/VICE without audio buffer underflow glitches.
 
 ---
 
 ## Increment 3: Display Back-Buffering, Memory Writes & Bank Flipping (Milestone 3)
-- **Host Side (`host/c/` & `host/streamer.py`):**
+- **Host Side (`host/c/` & `host/python/streamer.py`):**
   - Add `c64_packet_add_mem_write(buf, max_len, addr, len, data)` and `c64_packet_add_flip(...)` to C library.
   - Expose C functions to Python wrapper.
   - Add text/screen pattern generator CLI mode (`--stream-text`).
@@ -49,26 +49,26 @@ Host protocol generation is implemented in a portable C library (`host/c/include
   - Implement `MEM_WRITE` chunk decoder to write incoming payloads to VIC back-buffer RAM (`$4000` or `$8000`).
   - Implement `FLIP` chunk decoder and VBLANK atomic bank/register switch (`$DD00`, `$D018`, `$D016`, `$D011`) when `FRAME_READY == 1`.
 - **Verification & Test:**
-  - Host test: `python3 host/streamer.py --dry-run --stream-text` verifies `MEM_WRITE` and `FLIP` framing.
+  - Host test: `python3 host/python/streamer.py --dry-run --stream-text` verifies `MEM_WRITE` and `FLIP` framing.
   - C64 test: Glitch-free double-buffered text/graphics rendering during VBLANK.
 
 ---
 
 ## Increment 4: Raster Split Tables & Copper Bars (Milestone 4)
-- **Host Side (`host/c/` & `host/streamer.py`):**
+- **Host Side (`host/c/` & `host/python/streamer.py`):**
   - Add `c64_packet_add_raster_list(buf, max_len, count, entries)` to C library.
   - Add procedural copper rainbow bar generator CLI mode (`--stream-copper`).
 - **C64 Side (`c64/`):**
   - Allocate double-buffered raster split tables at `$C100` (back) and `$C200` (front).
   - Implement mid-screen raster split IRQ dispatcher popping line entries and writing to target VIC-II registers.
 - **Verification & Test:**
-  - Host test: `python3 host/streamer.py --dry-run --stream-copper` checks raster table byte layout.
+  - Host test: `python3 host/python/streamer.py --dry-run --stream-copper` checks raster table byte layout.
   - C64 test: Mid-screen color split rendering without jitter or raster tearing.
 
 ---
 
 ## Increment 5: Integrated Demo Controller & Polish (Milestone 5)
-- **Host Side (`host/demo.py`):**
+- **Host Side (`host/python/demo.py` & `host/rust/src/bin/c64-demo.rs`):**
   - Standalone combined effect engine driving a tear-free `$3000`/`$3400` double-buffered `$D016` scroller, waving copper split tables, and a 3-voice filtered SID chiptune in sync (50 fps PAL / 60 fps `--ntsc`).
 - **C64 Side (`c64/src/engine.s` + `c64/c64-asm.cfg` → `c64/engine.prg`):**
   - Pure 6502 `ca65`/`ld65` assembly with cycle-documented vblank and split IRQs, UCI `STAT_AV`-gated draining, `OPEN_UDP_LOCAL` + `OPEN_UDP`/`C64U-HELLO` fallback, and automated 6502 UCI model verification (`tools/test_uci_prg.py`).
@@ -77,5 +77,5 @@ Host protocol generation is implemented in a portable C library (`host/c/include
 
 ## Completed Polish Tasks
 - **Hblank-aligned copper bar splits (`schedule_next_irq` in `c64/src/engine.s`):** Arms `RASTER_LIST` splits 1 scanline early (`line - 1`, clamped at 0) so `sta $D000,y` lands inside horizontal blanking right before the target scanline (eliminating the right-edge bend without extra scanlines or jitter-loop overhead).
-- **Auto 3-stripe gradient for `7–8` non-`--border-only` copper bars (`host/streamer.py`):** Uses 3-stripe 15 px bars (`step = 5`) for `bars >= 7` so all 8 bars fit well under the 80-entry `RASTER_LIST` cap with zero truncation; also exposed `--copper-stripes {auto,3,5,7}`.
-- **Higher-rate REU movie audio (`host/movie.py`):** Exposed `--audio-rate` (`1500..8000` Hz, default `3600`, auto-capped to the 220 B/frame slot) with adaptive anti-aliasing low-pass cutoff (`min(3400, 0.44 * rate)`).
+- **Auto 3-stripe gradient for `7–8` non-`--border-only` copper bars (`host/python/streamer.py` & `c64-streamer`):** Uses 3-stripe 15 px bars (`step = 5`) for `bars >= 7` so all 8 bars fit well under the 80-entry `RASTER_LIST` cap with zero truncation; also exposed `--copper-stripes {auto,3,5,7}` in Python.
+- **Higher-rate REU movie audio (`host/python/movie.py` & `c64-movie`):** Exposed `--audio-rate` (`1500..8000` Hz, default `3600`, auto-capped to the 220 B/frame slot) with adaptive anti-aliasing low-pass cutoff (`min(3400, 0.44 * rate)`).

@@ -24,4 +24,4 @@ All v1 milestones are complete and verified on real **NTSC C64 + Ultimate II+ (f
 2. **Audio Streaming (Done):** Lock-free 256-byte SID ring buffer at `$C000` (10×25 B slots, overflow drop) + line-250 vblank raster IRQ popping 25 bytes to `$D400`–`$D418` via an unrolled loop.
 3. **Double Buffering & `MEM_WRITE` (Done):** Parse `MEM_WRITE` and stage `FLIP` for atomic vblank updates (`$DD00` upper IEC bits preserved, `$D011` `RST8` masked).
 4. **Raster Splits (`RASTER_LIST`) (Done):** Double-buffered `$C100`/`$C200` split tables swapped on vblank, dispatched by `irq_split` with same-line coalescing and VIC-II clamping (`reg_lo < $2F`).
-5. **Host Demo Controller (Done):** Standalone `host/demo.py` streaming a 3-voice filtered SID chiptune, waving copper bars, and a tear-free `$3000`/`$3400` double-buffered `$D016` scroller at 60 fps (`--ntsc`) or 50 fps (PAL).
+5. **Host Demo Controller (Done):** Standalone `host/python/demo.py` (and Rust `host/rust/src/bin/c64-demo.rs`) streaming a 3-voice filtered SID chiptune, waving copper bars, and a tear-free `$3000`/`$3400` double-buffered `$D016` scroller at 60 fps (`--ntsc`) or 50 fps (PAL).

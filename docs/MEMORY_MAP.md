@@ -7,8 +7,8 @@
 | `$0400`–`$07E7` | 1 KB | Default Screen RAM (status UI) |
 | `$0801`–`$1C7F` | ~5.2 KB | Unified `c64/engine.prg` (must stay `< $3000`; enforced by `scripts/verify_vice.py`) |
 | `$1000`–`$1FFF` | 4 KB | VIC-II Bank 0 Character ROM shadow (always visible to VIC-II in Bank 0) |
-| `$3000`–`$33E7` | 1 KB | **Demo Screen Buffer A** (`$D018 = $C4`, used by `host/demo.py` with ROM charset) |
-| `$3400`–`$37E7` | 1 KB | **Demo Screen Buffer B** (`$D018 = $D4`, used by `host/demo.py` with ROM charset) |
+| `$3000`–`$33E7` | 1 KB | **Demo Screen Buffer A** (`$D018 = $C4`, used by `host/python/demo.py` / `c64-demo` with ROM charset) |
+| `$3400`–`$37E7` | 1 KB | **Demo Screen Buffer B** (`$D018 = $D4`, used by `host/python/demo.py` / `c64-demo` with ROM charset) |
 | `$3800`–`$3FFF` | 2 KB | **Sprite Shape RAM / Custom Charset (Bank 0):** up to 32 sprites × 64 B (`ptr = $E0..$FF`) or `av_stream.py` charset (`$D018 = $CE`) |
 | `$4000`–`$7FFF` | 16 KB | **VIC Bank 1** (Full-screen Bitmap A: screen `$4000`, bitmap `$6000`–`$7F3F`) |
 | `$8000`–`$BFFF` | 16 KB | **VIC Bank 2** (Full-screen Bitmap B: screen `$8000`, bitmap `$A000`–`$BF3F`) |

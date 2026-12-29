@@ -62,7 +62,7 @@ Therefore the host **must bind its outgoing UDP socket to local port 6400**.
 - **Older firmware (e.g. 3.11):** probe returns `21,UNKNOWN COMMAND`; PRG falls back to
   `OPEN_UDP` to the host IP on port 6400. That socket uses an **ephemeral local port** that
   the C64 cannot query, so the PRG periodically sends `C64U-HELLO` via `WRITE_SOCKET` to
-  `host:6400`. `host/streamer.py` and `libc64streamer` detect this datagram and switch their
+  `host:6400`. `host/python/streamer.py`, `host/rust/src/bin/c64-streamer.rs`, and `libc64streamer` detect this datagram and switch their
   destination to the C64's source port while still sending from source port 6400.
 
 `READ_SOCKET` is issued in the main loop (never inside a raster IRQ). Its 2-byte length
