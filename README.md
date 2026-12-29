@@ -49,6 +49,7 @@ python3 host/bitmap.py --test
 python3 host/av_stream.py --test
 python3 host/movie.py --test
 python3 -m host.client --test
+python3 -m host.canvas --test
 python3 tools/check_consistency.py
 python3 tools/test_uci_prg.py
 python3 -m host.tests.test_integration
@@ -135,6 +136,13 @@ python3 host/av_stream.py --host <C64_IP> --ntsc --test-pattern --test-tone
 python3 host/av_stream.py --host <C64_IP> --ntsc --audio-file song.mp3 --audio-rate 3500
 ```
 Useful flags: `--fps N`, `--audio-rate HZ` (`1500..6000`, default `3000`), `--no-audio`, `--no-xor`, `--no-ack`, `--pkt-delay-us N`, `--no-mirror`, `--gain F`, `--duration S`.
+
+### `host/canvas.py` — Drawing Primitives Canvas
+In-memory C64 bitmap canvas supporting `point`, `line`, `rect`, `circle`, and `ellipse` (outline and filled) in both **Hires (320×200)** and **Koala multicolor (160×200)** modes, flushing minimal `MEM_SPARSE`/`MEM_RLE` deltas (or atomic Bank 1 ↔ Bank 2 `flip()`):
+```bash
+python3 -m host.canvas --host <C64_IP> --ntsc --mode hires
+python3 -m host.canvas --host <C64_IP> --ntsc --mode koala
+```
 
 ### `host/movie.py` — REU Full-Screen Movie Encoder & Remote Player
 Packs Koala or Hires frames + synchronized 4-bit digi audio into a `"C64M"` `.reu` image (`10,240 B`/frame; up to **1,638 frames** in a 16 MB REU), uploads via FTP, and plays back double-buffered from REU DMA at 15/20/30/60 fps:

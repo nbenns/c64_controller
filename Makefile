@@ -32,6 +32,7 @@ host-test: host-lib
 	python3 host/av_stream.py --test
 	python3 host/movie.py --test
 	python3 -m host.client --test
+	python3 -m host.canvas --test
 
 host-dry-run: host-lib
 	python3 host/streamer.py --dry-run --ping

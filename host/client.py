@@ -154,6 +154,11 @@ class C64Session:
     def stop_reu_movie(self) -> None:
         self.send_chunks([chunk_reu_play(0)])
 
+    def canvas(self, mode: str = "hires", fg: int = 1, bg: int = 0):
+        """Create a C64Canvas ready to draw points/lines/rects/circles/ellipses and flush()."""
+        from host.canvas import C64Canvas
+        return C64Canvas(mode=mode, fg=fg, bg=bg)
+
     def restore_status_screen(self) -> None:
         """Stop digi/REU, mute SID, clear overlays, restore white Color RAM and Bank 0 status UI."""
         self.send_chunks([
