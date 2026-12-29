@@ -409,11 +409,12 @@ COPPER_BAR_PALETTES = [
 COPPER_MAX_BARS = 8
 
 
-def build_copper_bars(bar_count: int, frame: int) -> list[tuple[int, int, int]]:
+def build_copper_bars(bar_count: int, frame: int, border_only: bool = False) -> list[tuple[int, int, int]]:
     """Build sorted, coalesced RASTER_LIST entries for `bar_count` (1..8) waving copper bars.
 
     Each bar uses its own distinct C64 color gradient. When bars overlap, later bars
     weave cleanly in front while emitting only color-transition lines (always <= 80 entries).
+    With border_only=True, only $D020 is updated (keeping background solid black and halving splits).
     """
     import math
 
@@ -428,19 +429,23 @@ def build_copper_bars(bar_count: int, frame: int) -> list[tuple[int, int, int]]:
         for i, col in enumerate(bar_colors):
             line = base_line + i * 4
             entries.append((line, 0x20, col))
-            entries.append((line, 0x21, col))
+            if not border_only:
+                entries.append((line, 0x21, col))
         restore_line = base_line + len(bar_colors) * 4
-        entries.append((restore_line, 0x20, 0x05))
-        entries.append((restore_line, 0x21, 0x00))
+        entries.append((restore_line, 0x20, 0x00))
+        if not border_only:
+            entries.append((restore_line, 0x21, 0x00))
         return entries
 
     # Multiple distinct colored bars weaving full-screen across lines 52..246
-    # Use a tighter 3-color gradient when >= 5 bars so total splits stay well under 80
-    step = 4 if bar_count <= 4 else 3
+    step = 4 if (bar_count <= 4 or border_only) else 3
     line_color: dict[int, int] = {}
     for b in range(bar_count):
         full_pal = COPPER_BAR_PALETTES[b % len(COPPER_BAR_PALETTES)]
-        pal = full_pal if bar_count <= 4 else (full_pal[0], full_pal[2], full_pal[3], full_pal[2], full_pal[0])
+        if border_only or bar_count <= 4:
+            pal = full_pal
+        else:
+            pal = (full_pal[0], full_pal[2], full_pal[3], full_pal[2], full_pal[0])
         phase = frame * (0.065 + b * 0.008) + b * (2.0 * math.pi / bar_count)
         center = int(148 + 84 * math.sin(phase))
         top = center - (len(pal) * step) // 2
@@ -455,24 +460,30 @@ def build_copper_bars(bar_count: int, frame: int) -> list[tuple[int, int, int]]:
     prev_ln = -1
     for ln in sorted(line_color):
         if prev_ln >= 0 and ln > prev_ln + 1:
-            # Close gap between separated bars back to green border / black bg
-            entries.append((prev_ln + 1, 0x20, 0x05))
-            entries.append((prev_ln + 1, 0x21, 0x00))
+            # Close gap between separated bars cleanly back to black
+            entries.append((prev_ln + 1, 0x20, 0x00))
+            if not border_only:
+                entries.append((prev_ln + 1, 0x21, 0x00))
             prev_col = -1
         col = line_color[ln]
         if col != prev_col:
             entries.append((ln, 0x20, col))
-            entries.append((ln, 0x21, col))
+            if not border_only:
+                entries.append((ln, 0x21, col))
             prev_col = col
         prev_ln = ln
-    # Restore green border / black bg right below lowest active bar
+    # Restore black border/bg right below lowest active bar
     restore_line = min(248, prev_ln + 1)
-    entries.append((restore_line, 0x20, 0x05))
-    entries.append((restore_line, 0x21, 0x00))
+    entries.append((restore_line, 0x20, 0x00))
+    if not border_only:
+        entries.append((restore_line, 0x21, 0x00))
 
-    # Safety clamp to protocol max (80 entries = 40 line transitions)
+    # Safety clamp to protocol max (80 entries)
     if len(entries) > 80:
-        entries = entries[:78] + [(min(248, entries[77][0] + 1), 0x20, 0x05), (min(248, entries[77][0] + 1), 0x21, 0x00)]
+        if border_only:
+            entries = entries[:79] + [(min(248, entries[78][0] + 1), 0x20, 0x00)]
+        else:
+            entries = entries[:78] + [(min(248, entries[77][0] + 1), 0x20, 0x00), (min(248, entries[77][0] + 1), 0x21, 0x00)]
     return entries
 
 
@@ -749,15 +760,17 @@ def run_unit_tests() -> None:
     # Test REU_PLAY serialization
     assert build_packet(18, [chunk_reu_play(2)]) == bytes.fromhex("c60112010d02")
 
-    # Test multi-bar copper bar generator
-    for n_bars in (1, 3, 5, 8):
-        for fr in (0, 15, 42):
-            c_entries = build_copper_bars(n_bars, fr)
-            assert 2 <= len(c_entries) <= 80, f"bars={n_bars} frame={fr} len={len(c_entries)}"
-            prev = 0
-            for ln, reg, val in c_entries:
-                assert 50 < ln < 250 and ln >= prev and reg in (0x20, 0x21) and 0 <= val <= 15
-                prev = ln
+    # Test multi-bar copper bar generator (normal & --border-only)
+    for border_only in (False, True):
+        for n_bars in (1, 3, 5, 8):
+            for fr in (0, 15, 42):
+                c_entries = build_copper_bars(n_bars, fr, border_only=border_only)
+                assert 2 <= len(c_entries) <= 80, f"bars={n_bars} frame={fr} len={len(c_entries)}"
+                prev = 0
+                allowed = (0x20,) if border_only else (0x20, 0x21)
+                for ln, reg, val in c_entries:
+                    assert 50 < ln < 250 and ln >= prev and reg in allowed and 0 <= val <= 15
+                    prev = ln
 
     # Test C64U-HELLO discovery (older firmware with ephemeral local UDP port)
     rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -809,6 +822,8 @@ def main() -> None:
     parser.add_argument("--stream-copper", action="store_true", help="Stream animated RASTER_LIST copper bars")
     parser.add_argument("--copper-bars", type=int, default=1,
                         help="Number of distinct colored copper bars for --stream-copper (1..8, default 1)")
+    parser.add_argument("--border-only", action="store_true",
+                        help="Update only $D020 border for --stream-copper (keeps background black, halves splits)")
     parser.add_argument("--stream-sprites", action="store_true", help="Stream standalone multiplexed SPRITE_LIST test")
     parser.add_argument("--sprite-count", type=int, default=16,
                         help="Number of sprites for --stream-sprites (1..48, default 16)")
@@ -926,7 +941,7 @@ def main() -> None:
         try:
             for frame in range(frame_hz * 10):  # ~10 seconds
                 learn_hello()
-                entries = build_copper_bars(args.copper_bars, frame)
+                entries = build_copper_bars(args.copper_bars, frame, border_only=args.border_only)
                 pkt = build_packet(seq, [chunk_raster_list(entries)])
                 if args.dry_run:
                     if frame < 5:

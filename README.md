@@ -72,7 +72,7 @@ Add **`--ntsc`** on NTSC C64 machines (60 fps, 1,022,727 Hz SID clock); default 
 python3 host/streamer.py --host <C64_IP> --ping --token 3
 python3 host/streamer.py --host <C64_IP> --ntsc --stream-audio
 python3 host/streamer.py --host <C64_IP> --stream-text
-python3 host/streamer.py --host <C64_IP> --ntsc --stream-copper --copper-bars 4     # 1..8 distinct bars
+python3 host/streamer.py --host <C64_IP> --ntsc --stream-copper --copper-bars 4 --border-only  # 1..8 bars, black bg
 python3 host/streamer.py --host <C64_IP> --ntsc --stream-sprites --sprite-count 24   # 1..48 sprites
 ```
 *(Add `--wait-hello` on firmware < 3.16 when using `--ping`; add `--dry-run` to preview packets without sending.)*
