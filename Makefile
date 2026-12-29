@@ -36,6 +36,7 @@ host-test: host-lib
 	python3 -m host.python.client --test
 	python3 -m host.python.canvas --test
 	python3 -m host.python.mcp_server --test
+	python3 -m host.python.lcars --test
 
 host-dry-run: host-lib
 	python3 host/python/streamer.py --dry-run --ping

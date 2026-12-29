@@ -279,6 +279,7 @@ python3 host/python/movie.py --test
 python3 -m host.python.client --test
 python3 -m host.python.canvas --test
 python3 -m host.python.mcp_server --test
+python3 -m host.python.lcars --test
 python3 tools/check_consistency.py
 python3 tools/test_uci_prg.py
 python3 -m host.python.tests.test_integration
@@ -345,6 +346,12 @@ python3 host/python/av_stream.py --host <C64_IP> --ntsc --mode hires --interlace
 python3 host/python/av_stream.py --host <C64_IP> --ntsc --test-pattern --test-tone
 ```
 Audio flags: `--audio-rate HZ` (default `3000`), `--audio-device NAME`, `--gain F` (default `1.4`), `--gate-threshold F` (default `0.035`), `--denoise` (opt-in `afftdn`), `--raw-audio`, `--no-audio`, `--audio-file PATH`.
+
+#### `host/python/lcars.py` — Star Trek: TNG LCARS Console
+```bash
+python3 -m host.python.lcars --host <C64_IP> --ntsc               # 15s pulsing LED pips + TNG chime
+python3 -m host.python.lcars --host <C64_IP> --ntsc --duration 0 --hold
+```
 
 #### `host/python/movie.py` — REU Full-Screen Movie Encoder & Remote Player
 ```bash

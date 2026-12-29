@@ -63,6 +63,9 @@ def build_and_test_host_lib() -> bool:
     if res.returncode != 0:
         return False
     res = subprocess.run([sys.executable, "-m", "host.python.mcp_server", "--test"])
+    if res.returncode != 0:
+        return False
+    res = subprocess.run([sys.executable, "-m", "host.python.lcars", "--test"])
     return res.returncode == 0
 
 
