@@ -72,3 +72,12 @@ Host protocol generation is implemented in a portable C library (`host/c/include
   - Standalone combined effect engine driving a tear-free `$3000`/`$3400` double-buffered `$D016` scroller, waving copper split tables, and a 3-voice filtered SID chiptune in sync (50 fps PAL / 60 fps `--ntsc`).
 - **C64 Side (`c64/src/engine.s` + `c64/c64-asm.cfg` → `c64/engine.prg`):**
   - Pure 6502 `ca65`/`ld65` assembly with cycle-documented vblank and split IRQs, UCI `STAT_AV`-gated draining, `OPEN_UDP_LOCAL` + `OPEN_UDP`/`C64U-HELLO` fallback, and automated 6502 UCI model verification (`tools/test_uci_prg.py`).
+
+---
+
+## Saved Polish Tasks (Backlog)
+- **Stabilize copper bar right-edge bend (`irq_raster` in `c64/src/engine.s`):**
+  - Cause: 0–7 cycle instruction jitter + 7-cycle IRQ entry + ~45–55 cycle dispatch pushes `sta $D000,y` into the right border / next scanline (65 cycles/line NTSC, 63 PAL), exacerbated by badlines.
+  - Options: trigger splits 1 line early (`line - 1`) to land writes inside horizontal blanking, or add a classic double-IRQ stabilizer for cycle-exact razor-flat bars.
+- **3-stripe gradient option for `7–8` non-`--border-only` copper bars (`host/streamer.py`):** avoids hitting the 80-entry `RASTER_LIST` cap when both `$D020` and `$D021` are animated simultaneously.
+- **Higher-rate REU movie audio (`host/movie.py`):** expose `--audio-rate` (up to ~6 kHz / ~150 B per frame at 20 fps) inside the 220 B per-frame audio slot.
