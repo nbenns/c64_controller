@@ -31,6 +31,7 @@ import os
 import queue
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -43,6 +44,8 @@ from host.streamer import (
     DIGI_RATE_NTSC,
     DIGI_RATE_PAL,
     MAX_UCI_PACKET_BYTES,
+    SID_CLOCK_NTSC,
+    SID_CLOCK_PAL,
     build_packet,
     chunk_digi_pcm,
     chunk_flip,
@@ -707,6 +710,15 @@ def build_video_init_packets(mode: str, tint_color: int, seq: int) -> tuple[list
     return pkts, seq
 
 
+def build_digi_rate_chunk(sample_rate: int, ntsc: bool) -> bytes:
+    """Build MEM_WRITE to CIA2 Timer A latch ($DD04/$DD05) to set digi playback rate at runtime."""
+    if not 1500 <= sample_rate <= 6000:
+        raise ValueError(f"--audio-rate must be between 1500 and 6000 Hz (got {sample_rate})")
+    clock = SID_CLOCK_NTSC if ntsc else SID_CLOCK_PAL
+    latch = max(170, min(0xFFFF, int(round(clock / sample_rate))))
+    return chunk_mem_write(0xDD04, struct.pack("<H", latch))
+
+
 def build_cleanup_packet(seq: int) -> bytes:
     """Stop DIGI_PCM NMI, restore idle status screen ($0400, white Color RAM, green border)."""
     return build_packet(seq, [
@@ -979,6 +991,13 @@ def run_self_tests() -> None:
     assert len(pkt_a) == 106 and pkt_a[4] == 0x08 and pkt_a[5] == 100
     cleanup = build_cleanup_packet(1)
     assert len(cleanup) <= MAX_UCI_PACKET_BYTES and cleanup[4] == 0x08 and cleanup[5] == 0
+    # Verify CIA2 Timer A latch calculation for runtime --audio-rate tuning
+    r_ntsc = build_digi_rate_chunk(3000, ntsc=True)
+    r_pal = build_digi_rate_chunk(3000, ntsc=False)
+    assert r_ntsc[:5] == bytes([0x01, 0x04, 0xDD, 0x02, 0x00])
+    assert struct.unpack("<H", r_ntsc[5:7])[0] == round(SID_CLOCK_NTSC / 3000)
+    assert struct.unpack("<H", r_pal[5:7])[0] == round(SID_CLOCK_PAL / 3000)
+
     print("[av-test] All live A/V self-tests PASSED!")
 
 
@@ -1004,6 +1023,8 @@ def main() -> None:
     parser.add_argument("--threshold", type=int, default=-1, help="Fixed luma threshold for quarter mode (-1 = auto)")
     parser.add_argument("--no-mirror", action="store_true", help="Disable horizontal mirror on webcam")
     parser.add_argument("--no-audio", action="store_true", help="Disable audio streaming")
+    parser.add_argument("--audio-rate", type=int, default=3000,
+                        help="4-bit digi sample rate in Hz (1500..6000, default: 3000 balanced CPU/voice)")
     parser.add_argument("--audio-file", help="Stream audio from a file (mp3/wav/etc.) instead of mic")
     parser.add_argument("--gain", type=float, default=2.5, help="Audio gain multiplier for 4-bit digi (default: 2.5)")
     parser.add_argument("--test-pattern", action="store_true", help="Use synthetic video instead of camera")
@@ -1020,7 +1041,8 @@ def main() -> None:
         print("[av] ERROR: ffmpeg is required for camera/mic capture.", file=sys.stderr)
         sys.exit(1)
 
-    sample_rate = DIGI_RATE_NTSC if args.ntsc else DIGI_RATE_PAL
+    sample_rate = args.audio_rate if args.audio_rate > 0 else (DIGI_RATE_NTSC if args.ntsc else DIGI_RATE_PAL)
+    rate_chunk = build_digi_rate_chunk(sample_rate, args.ntsc)
     target_fps = args.fps if args.fps > 0 else (15 if args.mode in ("shade", "quarter", "color") else 6)
     video_dt = 1.0 / target_fps
     base_addr = QUARTER_SCR_ADDR if args.mode in ("shade", "quarter") else COLOR_RAM_ADDR if args.mode == "color" else HIRES_BMP_ADDR
@@ -1083,9 +1105,9 @@ def main() -> None:
         frame = 0
         audio_dt = aud_samples_per_pkt / sample_rate
 
-        # Pre-buffer 2 audio packets (~200 ms) so playback starts smooth
+        # Pre-buffer 2 audio packets (~200 ms) so playback starts smooth, and set CIA2 Timer A rate
         if not args.no_audio:
-            for _ in range(2):
+            for pre_i in range(2):
                 if args.test_tone:
                     raw_a = generate_test_tone_u8(aud_samples_per_pkt, sample_rate, tone_state)
                 else:
@@ -1093,7 +1115,10 @@ def main() -> None:
                         raw_a = aud_q.get(timeout=0.5)
                     except queue.Empty:
                         break
-                pkt_a = build_packet(seq, [chunk_digi_pcm(pack_u8_to_digi4(raw_a, args.gain))])
+                pre_chunks = [chunk_digi_pcm(pack_u8_to_digi4(raw_a, args.gain))]
+                if pre_i == 0:
+                    pre_chunks.append(rate_chunk)  # override $DD04/$DD05 after digi starts
+                pkt_a = build_packet(seq, pre_chunks)
                 sock.sendto(pkt_a, target)
                 seq = (seq + 1) & 0xFF
                 time.sleep(0.018)
