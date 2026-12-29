@@ -145,6 +145,18 @@ int main(void) {
     len = c64_packet_add_reu_play(buf, sizeof(buf), 2);
     assert(len == 8 && buf[3] == 2 && buf[6] == C64_CHUNK_REU_PLAY && buf[7] == 2);
 
+    printf("[C Test] Testing c64_rle_encode & c64_pack_u8_to_digi4...\n");
+    const uint8_t rle_src[7] = { 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0x11, 0x22 };
+    uint8_t rle_out[16];
+    len = c64_rle_encode(rle_src, sizeof(rle_src), rle_out, sizeof(rle_out));
+    assert(len == 5 && memcmp(rle_out, "\x83\xaa\x01\x11\x22", 5) == 0);
+    assert(c64_rle_encode(rle_src, sizeof(rle_src), rle_out, 2) == -1);
+
+    const uint8_t pcm_src[4] = { 0, 255, 128, 128 };
+    uint8_t digi_out[4];
+    len = c64_pack_u8_to_digi4(pcm_src, sizeof(pcm_src), 1.0f, digi_out, sizeof(digi_out));
+    assert(len == 2 && digi_out[0] == 0x0F && digi_out[1] == 0x88);
+
     printf("[C Test] All host C library serialization tests passed!\n");
     return 0;
 }

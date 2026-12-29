@@ -52,7 +52,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from host.bitmap import C64BitmapFrame, convert_image_to_c64
+from host.palette import C64BitmapFrame, convert_image_to_c64, encode_hires_frame
 from host.streamer import (
     SID_CLOCK_NTSC,
     SID_CLOCK_PAL,
@@ -60,6 +60,7 @@ from host.streamer import (
     chunk_reu_play,
     pack_u8_to_digi4,
 )
+from host.transport import UdpClient
 
 MOVIE_MAGIC = b"C64M"
 MOVIE_VERSION = 1
@@ -236,7 +237,6 @@ def encode_movie_from_file(
     proc = subprocess.Popen(v_cmd, stdout=subprocess.PIPE)
     assert proc.stdout is not None
 
-    from host.av_stream import encode_hires_frame
     mono_screen = bytes([0x10] * 1000)
 
     frames_written = 0
@@ -321,15 +321,8 @@ def upload_reu_ftp(local_path: str, host: str, remote_name: str = "movie.reu") -
 
 
 def send_reu_cmd(host: str, port: int, cmd: int) -> None:
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    try:
-        sock.bind(("0.0.0.0", 6400))
-    except OSError:
-        pass
-    pkt = build_packet(0, [chunk_reu_play(cmd)])
-    sock.sendto(pkt, (host, port))
-    sock.close()
+    with UdpClient(host, port, quiet=True) as client:
+        client.send(build_packet(0, [chunk_reu_play(cmd)]))
     label = {0: "STOP", 1: "PLAY", 2: "LOOP"}.get(cmd, str(cmd))
     print(f"[movie] Sent REU_PLAY({label}) -> {host}:{port}")
 

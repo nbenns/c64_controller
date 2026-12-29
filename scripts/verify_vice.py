@@ -10,7 +10,9 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 PRG_PATH = os.path.join(PROJECT_ROOT, "c64", "engine.prg")
 ASM_SRC = os.path.join(PROJECT_ROOT, "c64", "src", "engine.s")
 ASM_OBJ = os.path.join(PROJECT_ROOT, "c64", "src", "engine.o")
+ASM_DBG = os.path.join(PROJECT_ROOT, "c64", "engine.dbg")
 ASM_CFG = os.path.join(PROJECT_ROOT, "c64", "c64-asm.cfg")
+PRG_MAX_END = 0x3000  # Must stay strictly below Demo Screen Buffer A ($3000)
 
 
 HOST_C_SRC = os.path.join(PROJECT_ROOT, "host", "c", "src", "c64_streamer.c")
@@ -63,14 +65,19 @@ def assemble_c64_prg() -> bool:
         print("[verify] ERROR: ca65/ld65 not found in PATH. Install cc65 (Fedora: sudo dnf install cc65).",
               file=sys.stderr)
         return False
-    res = subprocess.run([ca65, "-t", "none", "-o", ASM_OBJ, ASM_SRC])
+    res = subprocess.run([ca65, "-g", "-t", "none", "-o", ASM_OBJ, ASM_SRC])
     if res.returncode != 0:
         return False
-    res = subprocess.run([ld65, "-C", ASM_CFG, "-o", PRG_PATH, ASM_OBJ])
+    res = subprocess.run([ld65, "-C", ASM_CFG, "--dbgfile", ASM_DBG, "-o", PRG_PATH, ASM_OBJ])
     if res.returncode != 0:
         return False
     size = os.path.getsize(PRG_PATH)
-    print(f"[verify] Built {PRG_PATH} ({size} bytes)")
+    end_addr = 0x0801 + (size - 2)
+    print(f"[verify] Built {PRG_PATH} ({size} bytes, $0801–${end_addr:04X})")
+    if end_addr >= PRG_MAX_END:
+        print(f"[verify] ERROR: engine.prg ends at ${end_addr:04X}, colliding with buffer at ${PRG_MAX_END:04X}!",
+              file=sys.stderr)
+        return False
     return True
 
 

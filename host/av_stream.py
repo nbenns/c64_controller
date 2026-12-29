@@ -39,7 +39,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from host.bitmap import C64_PALETTE, _color_dist2, _nearest_c64
+from host.decoder import apply_chunk_to_ram, apply_packets_to_ram
+from host.palette import C64_PALETTE, color_dist2, encode_hires_frame, nearest_c64
 from host.streamer import (
     DIGI_RATE_NTSC,
     DIGI_RATE_PAL,
@@ -253,110 +254,12 @@ def encode_color_frame(
     for i in range(1000):
         b = i * 3
         rgb = (rgb_40x25[b], rgb_40x25[b + 1], rgb_40x25[b + 2])
-        best = _nearest_c64(rgb, all_colors)
+        best = nearest_c64(rgb, all_colors)
         if use_prev and best != prev_colors[i]:
             old_c = prev_colors[i]
-            if _color_dist2(rgb, C64_PALETTE[old_c]) - _color_dist2(rgb, C64_PALETTE[best]) < deadband:
+            if color_dist2(rgb, C64_PALETTE[old_c]) - color_dist2(rgb, C64_PALETTE[best]) < deadband:
                 best = old_c
         out[i] = best
-    return bytes(out)
-
-
-def encode_hires_frame(
-    gray_320x200: bytes,
-    prev_bitmap: bytes | None = None,
-    cell_diff_bits: int = 6,
-    style: str = "clean",
-    threshold: int = -1,
-    thresh_state: list[float] | None = None,
-    deadband: int = 12,
-    interlace_parity: int | None = None,
-) -> bytes:
-    """Encode 320x200 grayscale bytes -> 8000-byte C64 hires bitmap.
-
-    Styles:
-      clean  - adaptive threshold + hysteresis (crisp silhouettes, 5-10x smaller than dither)
-      wide   - 160x100 doubled 2x2 pixels (4x fewer transitions, sharp retro CRT look)
-      dither - 4x4 Bayer ordered dither (full shading, higher bandwidth)
-    If interlace_parity is 0 or 1, only updates rows where (py & 1) == interlace_parity
-    (keeping the other scanlines from prev_bitmap -> ~2x fewer delta bytes per frame!).
-    """
-    if len(gray_320x200) != 320 * 200:
-        raise ValueError(f"Expected 64000 bytes (320x200), got {len(gray_320x200)}")
-    use_prev = prev_bitmap is not None and len(prev_bitmap) == 8000 and cell_diff_bits > 0
-
-    if style in ("clean", "wide"):
-        if threshold < 0:
-            lo = min(gray_320x200[::16])
-            hi = max(gray_320x200[::16])
-            raw_t = float((lo + hi) // 2) if hi > lo + 12 else 128.0
-            if thresh_state is not None:
-                thresh_state[0] = raw_t if thresh_state[0] < 0 else (thresh_state[0] * 0.90 + raw_t * 0.10)
-                t = int(thresh_state[0])
-            else:
-                t = int(raw_t)
-        else:
-            t = threshold
-        hi_t = t + deadband
-        lo_t = t - deadband
-
-    out = bytearray(8000)
-    for cy in range(25):
-        for cx in range(40):
-            base = (cy * 40 + cx) * 8
-            x0 = cx * 8
-            diff_bits = 0
-            if style == "wide":
-                for py in range(0, 8, 2):
-                    y = cy * 8 + py
-                    row_off = y * 320 + x0
-                    prev_b = prev_bitmap[base + py] if use_prev else 0
-                    byte = 0
-                    for px in range(0, 8, 2):
-                        v = gray_320x200[row_off + px]
-                        bit_mask = 0xC0 >> px
-                        on = (v >= lo_t) if (use_prev and (prev_b & bit_mask)) else (v >= hi_t)
-                        if on:
-                            byte |= bit_mask
-                    out[base + py] = byte
-                    out[base + py + 1] = byte
-                    if use_prev:
-                        diff_bits += (byte ^ prev_b).bit_count() * 2
-            elif style == "clean":
-                for py in range(8):
-                    if use_prev and interlace_parity is not None and (py & 1) != interlace_parity:
-                        out[base + py] = prev_bitmap[base + py]
-                        continue
-                    y = cy * 8 + py
-                    row_off = y * 320 + x0
-                    prev_b = prev_bitmap[base + py] if use_prev else 0
-                    byte = 0
-                    for px in range(8):
-                        v = gray_320x200[row_off + px]
-                        mask = 0x80 >> px
-                        on = (v >= lo_t) if (use_prev and (prev_b & mask)) else (v >= hi_t)
-                        if on:
-                            byte |= mask
-                    out[base + py] = byte
-                    if use_prev:
-                        diff_bits += (byte ^ prev_b).bit_count()
-            else:  # dither
-                for py in range(8):
-                    if use_prev and interlace_parity is not None and (py & 1) != interlace_parity:
-                        out[base + py] = prev_bitmap[base + py]
-                        continue
-                    y = cy * 8 + py
-                    row_off = y * 320 + x0
-                    bayer_row = BAYER_4X4[y & 3]
-                    byte = 0
-                    for px in range(8):
-                        if gray_320x200[row_off + px] > bayer_row[px & 3]:
-                            byte |= 0x80 >> px
-                    out[base + py] = byte
-                    if use_prev:
-                        diff_bits += (byte ^ prev_bitmap[base + py]).bit_count()
-            if use_prev and diff_bits < cell_diff_bits:
-                out[base : base + 8] = prev_bitmap[base : base + 8]
     return bytes(out)
 
 
@@ -894,40 +797,7 @@ def run_self_tests() -> None:
         for p in pkts0 + pkts1:
             assert len(p) <= MAX_UCI_PACKET_BYTES
 
-        # Reconstruct f1 from pkts0 + pkts1 using real chunk layouts
-        import struct
-        ram = bytearray(0x10000)
-        for p in pkts0 + pkts1:
-            pos = 4
-            for _ in range(p[3]):
-                cid = p[pos]
-                pos += 1
-                if cid == 0x01:
-                    addr, length = struct.unpack("<HH", p[pos : pos + 4])
-                    pos += 4
-                    ram[addr : addr + length] = p[pos : pos + length]
-                    pos += length
-                elif cid == 0x07:
-                    addr, enc_len = struct.unpack("<HH", p[pos : pos + 4])
-                    pos += 4
-                    dec = rle_decode(p[pos : pos + enc_len])
-                    ram[addr : addr + len(dec)] = dec
-                    pos += enc_len
-                elif cid == 0x09:
-                    count = p[pos]
-                    pos += 1
-                    for _k in range(count):
-                        addr = p[pos] | (p[pos + 1] << 8)
-                        ram[addr] = p[pos + 2]
-                        pos += 3
-                elif cid == 0x0A:
-                    addr, pair_count = struct.unpack("<HB", p[pos : pos + 3])
-                    pos += 3
-                    for _k in range(pair_count):
-                        b = p[pos]
-                        ram[addr + _k * 2] = (b >> 4) & 0x0F
-                        ram[addr + _k * 2 + 1] = b & 0x0F
-                        pos += 1
+        ram = apply_packets_to_ram(pkts0 + pkts1)
         assert bytes(ram[base_addr : base_addr + len(f1)]) == f1
         print(f"[av-test]   mode={mode:7s}: init={len(init_pkts)}pkts f0={sum(len(p) for p in pkts0):4d}B "
               f"delta_f1={sum(len(p) for p in pkts1):4d}B ({len(pkts1)}pkts)")
@@ -946,24 +816,10 @@ def run_self_tests() -> None:
         h1 = encode_hires_frame(h_raw1, h0, style=st)
         xc, xeff, xcnt, ccnt = build_xor_rle_chunks(HIRES_BMP_ADDR, h1, h0, max_bytes=8000)
         assert xeff == h1
-        # Verify C64 wire reconstruction matches h1 identically
-        import struct
         vram = bytearray(0x10000)
         vram[HIRES_BMP_ADDR : HIRES_BMP_ADDR + 8000] = h0
         for ch in xc:
-            cid = ch[0]
-            if cid == 0x0B:
-                addr, elen = struct.unpack("<HH", ch[1:5])
-                dec = rle_decode(ch[5 : 5 + elen])
-                for k, b in enumerate(dec):
-                    vram[addr + k] ^= b
-            elif cid == 0x07:
-                addr, elen = struct.unpack("<HH", ch[1:5])
-                dec = rle_decode(ch[5 : 5 + elen])
-                vram[addr : addr + len(dec)] = dec
-            elif cid == 0x01:
-                addr, length = struct.unpack("<HH", ch[1:5])
-                vram[addr : addr + length] = ch[5 : 5 + length]
+            apply_chunk_to_ram(ch, vram)
         assert bytes(vram[HIRES_BMP_ADDR : HIRES_BMP_ADDR + 8000]) == h1
         print(f"[av-test]   hires[{st:6s}]: delta_f1={sum(len(c) for c in xc):4d}B "
               f"(xor={xcnt} cell={ccnt})")

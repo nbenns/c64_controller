@@ -7,6 +7,7 @@ This catches control-flow, state-machine and packet-offset bugs before hardware 
 """
 
 import os
+import re
 import struct
 import sys
 
@@ -34,7 +35,26 @@ from host.streamer import (
     chunk_sprite_list,
 )
 
-PRG_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "c64", "engine.prg")
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PRG_PATH = os.path.join(PROJECT_ROOT, "c64", "engine.prg")
+DBG_PATH = os.path.join(PROJECT_ROOT, "c64", "engine.dbg")
+_SYM_RE = re.compile(r'name="([^"]+)".*?val=0x([0-9A-Fa-f]+)')
+
+
+def load_symbols(dbg_path: str = DBG_PATH) -> dict[str, int]:
+    """Parse ld65 --dbgfile symbol table so tests never hardcode ZP/buffer addresses."""
+    if not os.path.exists(dbg_path):
+        raise FileNotFoundError(
+            f"{dbg_path} not found. Build with `make c64` (ca65 -g + ld65 --dbgfile)."
+        )
+    syms: dict[str, int] = {}
+    with open(dbg_path, "r", encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("sym\t"):
+                m = _SYM_RE.search(line)
+                if m:
+                    syms[m.group(1)] = int(m.group(2), 16)
+    return syms
 
 
 class CPU:
@@ -596,6 +616,24 @@ def run(cpu, io, uci, max_steps=4000000):
 
 
 def main():
+    sym = load_symbols()
+    ZP_FRAME_READY = sym["ZP_FRAME_READY"]
+    ZP_FLIP_BANK = sym["ZP_FLIP_BANK"]
+    ZP_FLIP_D018 = sym["ZP_FLIP_D018"]
+    ZP_FLIP_D016 = sym["ZP_FLIP_D016"]
+    ZP_FLIP_D011 = sym["ZP_FLIP_D011"]
+    ZP_SPR_READY = sym["ZP_SPR_READY"]
+    ZP_SPR_EXT_ACT = sym["ZP_SPR_EXT_ACT"]
+    ZP_DIGI_TAIL_LO = sym["ZP_DIGI_TAIL_LO"]
+    ZP_DIGI_TAIL_HI = sym["ZP_DIGI_TAIL_HI"]
+    ZP_DIGI_HEAD_LO = sym["ZP_DIGI_HEAD_LO"]
+    ZP_DIGI_HEAD_HI = sym["ZP_DIGI_HEAD_HI"]
+    ZP_DIGI_NIB = sym["ZP_DIGI_NIB"]
+    ZP_DIGI_ON = sym["ZP_DIGI_ON"]
+    ZP_REU_ON = sym["ZP_REU_ON"]
+    ZP_REU_CUR_L = sym["ZP_REU_CUR_L"]
+    ZP_REU_FRAME_M = sym["ZP_REU_FRAME_M"]
+
     cpu, io, uci = make_cpu()
     run(cpu, io, uci)
     print("[uci-test] Commands sent by PRG:", uci.commands)
@@ -884,16 +922,16 @@ def main():
     io.uci.incoming.append(build_packet(44, [chunk_raster_list([]), chunk_sprite_list(plain_sprites)]))
     for _ in range(200000):
         cpu.step()
-        if cpu.mem[0x1B] == 1 and cpu.mem[0xC700] == 10 and uci.state == 0:
+        if cpu.mem[ZP_SPR_READY] == 1 and cpu.mem[0xC700] == 10 and uci.state == 0:
             break
-    assert cpu.mem[0x1B] == 1 and cpu.mem[0xC700] == 10, "plain_sprites did not finish staging"
+    assert cpu.mem[ZP_SPR_READY] == 1 and cpu.mem[0xC700] == 10, "plain_sprites did not finish staging"
     io.raster_line = 250
     io.vic["d019"] = io.vic.get("d019", 0) | 0x81
     for _ in range(4000):
         cpu.step()
         if io.vic.get("d012") == 129:  # sprite 8 y=132 -> wake 129
             break
-    assert cpu.mem[0x23] == 0, "ZP_SPR_EXT_ACT should stay 0 for plain sprites"
+    assert cpu.mem[ZP_SPR_EXT_ACT] == 0, "ZP_SPR_EXT_ACT should stay 0 for plain sprites"
     assert cpu.mem[0xD01C] == 0 and cpu.mem[0xD01D] == 0 and cpu.mem[0xD017] == 0 and cpu.mem[0xD01B] == 0
     assert io.vic.get("d012") == 129
     for cur_line, expected_next in ((129, 133), (133, 0xFA)):
@@ -955,7 +993,7 @@ def main():
         if io.border == 3 and uci.state == 0:
             break
     assert io.border == 3, "trailing PING after DIGI_PCM did not execute"
-    assert cpu.mem[0x31] == 1, "ZP_DIGI_ON not enabled"
+    assert cpu.mem[ZP_DIGI_ON] == 1, "ZP_DIGI_ON not enabled"
     assert io.cia2_mask == 0x01, f"CIA2 Timer A NMI not enabled: mask=${io.cia2_mask:02X}"
     assert cpu.mem[0xD412] == 0x49 and cpu.mem[0xD410] == 0x00 and cpu.mem[0xD411] == 0x00, "8580 digi-boost not set"
     assert (cpu.mem[0xDD04] | (cpu.mem[0xDD05] << 8)) == 286, "CIA2 Timer A reload not 286 ($011E)"
@@ -979,19 +1017,19 @@ def main():
             break
     for _ in range(40000):
         cpu.step()
-    tail = cpu.mem[0x2B] | (cpu.mem[0x2C] << 8)
-    head = cpu.mem[0x2D] | (cpu.mem[0x2E] << 8)
+    tail = cpu.mem[ZP_DIGI_TAIL_LO] | (cpu.mem[ZP_DIGI_TAIL_HI] << 8)
+    head = cpu.mem[ZP_DIGI_HEAD_LO] | (cpu.mem[ZP_DIGI_HEAD_HI] << 8)
     # Ring holds max 1023 bytes; next(head) must equal tail ($C904 -> head == $C903)
     assert tail == 0xC904 and head == 0xC903, f"expected full wrapped ring tail=$C904 head=$C903, got ${tail:04X}/${head:04X}"
     # Advance TAIL across $CCFF -> $C900 wrap boundary via NMI
-    cpu.mem[0x2B] = 0xFF
-    cpu.mem[0x2C] = 0xCC
-    cpu.mem[0x2F] = 0
+    cpu.mem[ZP_DIGI_TAIL_LO] = 0xFF
+    cpu.mem[ZP_DIGI_TAIL_HI] = 0xCC
+    cpu.mem[ZP_DIGI_NIB] = 0
     io.cia2_flag |= 0x01
     cpu.trigger_nmi()
     for _ in range(120):
         cpu.step()
-    wrapped_tail = cpu.mem[0x2B] | (cpu.mem[0x2C] << 8)
+    wrapped_tail = cpu.mem[ZP_DIGI_TAIL_LO] | (cpu.mem[ZP_DIGI_TAIL_HI] << 8)
     assert wrapped_tail == 0xC900 and io.sid[0x18] == 0x5, f"ring wrap failed: tail=${wrapped_tail:04X} d418={io.sid[0x18]}"
 
     # Stop digi cleanly with count=0 + trailing PING
@@ -1000,7 +1038,7 @@ def main():
         cpu.step()
         if io.border == 5 and uci.state == 0:
             break
-    assert io.border == 5 and cpu.mem[0x31] == 0 and io.cia2_mask == 0 and io.sid[0x18] == 0
+    assert io.border == 5 and cpu.mem[ZP_DIGI_ON] == 0 and io.cia2_mask == 0 and io.sid[0x18] == 0
     print("[uci-test] DIGI_PCM 4-bit CIA2 NMI, 8580 digi-boost, wrap & stop: PASSED")
 
     # Verify MEM_SPARSE (0x09) scattered single-byte writes + count=0 + trailing PING
@@ -1065,13 +1103,13 @@ def main():
     io.uci.incoming.append(build_packet(65, [chunk_reu_play(2)]))  # loop
     for _ in range(300000):
         cpu.step()
-        if cpu.mem[0x10] == 1 and cpu.mem[0x36] == 2:
+        if cpu.mem[ZP_FRAME_READY] == 1 and cpu.mem[ZP_REU_ON] == 2:
             break
-    assert cpu.mem[0x36] == 2, "REU movie loop mode did not start"
+    assert cpu.mem[ZP_REU_ON] == 2, "REU movie loop mode did not start"
     assert bytes(cpu.mem[0x6000 : 0x6000 + 8000]) == f0.bitmap, "REU frame 0 bitmap DMA failed"
     assert bytes(cpu.mem[0x4000 : 0x4000 + 1000]) == f0.screen, "REU frame 0 screen DMA failed"
     assert bytes(cpu.mem[0xD800 : 0xD800 + 1000]) == f0.color_ram, "REU frame 0 Color RAM DMA failed"
-    assert io.bg0 == 6 and cpu.mem[0x11] == 1 and cpu.mem[0x12] == 0x08 and cpu.mem[0x13] == 0x18 and cpu.mem[0x14] == 0x3B
+    assert io.bg0 == 6 and cpu.mem[ZP_FLIP_BANK] == 1 and cpu.mem[ZP_FLIP_D018] == 0x08 and cpu.mem[ZP_FLIP_D016] == 0x18 and cpu.mem[ZP_FLIP_D011] == 0x3B
     assert bytes(cpu.mem[0xC900 : 0xC900 + 16]) == bytes([0x8F] * 16), "REU frame 0 audio DMA failed"
     # Fire 2 vblanks -> frame 1 DMAs into Bank 2 ($8000/$A000) and loops back to frame 0
     for _ in range(2):
@@ -1081,20 +1119,20 @@ def main():
             cpu.step()
     for _ in range(300000):
         cpu.step()
-        if cpu.mem[0x10] == 1 and cpu.mem[0x11] == 2:
+        if cpu.mem[ZP_FRAME_READY] == 1 and cpu.mem[ZP_FLIP_BANK] == 2:
             for _ in range(200):
                 cpu.step()
             break
     assert bytes(cpu.mem[0xA000 : 0xA000 + 8000]) == f1.bitmap, "REU frame 1 Bank 2 bitmap DMA failed"
     assert bytes(cpu.mem[0x8000 : 0x8000 + 1000]) == f1.screen, "REU frame 1 Bank 2 screen DMA failed"
-    assert io.bg0 == 2 and cpu.mem[0x3C] == 0 and cpu.mem[0x40] == 0x01, "REU loop did not wrap to frame 0"
+    assert io.bg0 == 2 and cpu.mem[ZP_REU_CUR_L] == 0 and cpu.mem[ZP_REU_FRAME_M] == 0x01, "REU loop did not wrap to frame 0"
     # Stop movie cleanly via REU_PLAY(0)
     io.uci.incoming.append(build_packet(66, [chunk_reu_play(0), chunk_ping(5)]))
     for _ in range(300000):
         cpu.step()
-        if cpu.mem[0x36] == 0 and uci.state == 0:
+        if cpu.mem[ZP_REU_ON] == 0 and uci.state == 0:
             break
-    assert cpu.mem[0x36] == 0 and cpu.mem[0x31] == 0 and io.cia2_mask == 0
+    assert cpu.mem[ZP_REU_ON] == 0 and cpu.mem[ZP_DIGI_ON] == 0 and io.cia2_mask == 0
     assert bytes(cpu.mem[0xD800 : 0xD800 + 1000]) == b"\x01" * 1000
     print("[uci-test] REU_PLAY (0x0D) 'C64M' 2-frame double-buffered movie + audio + loop + stop: PASSED")
     print(f"[uci-test] Executed {cpu.cycles} 6502 cycles against spec-faithful UCI model. ALL PASSED!")

@@ -77,6 +77,10 @@ def _configure_c64_lib(lib: ctypes.CDLL) -> None:
     lib.c64_packet_add_ack_req.restype = ctypes.c_int
     lib.c64_packet_add_reu_play.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint8]
     lib.c64_packet_add_reu_play.restype = ctypes.c_int
+    lib.c64_rle_encode.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
+    lib.c64_rle_encode.restype = ctypes.c_int
+    lib.c64_pack_u8_to_digi4.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_float, ctypes.c_void_p, ctypes.c_size_t]
+    lib.c64_pack_u8_to_digi4.restype = ctypes.c_int
 
 
 LIB_PATH = os.path.join(os.path.dirname(__file__), "c", "libc64streamer.so")
@@ -237,32 +241,15 @@ def chunk_mem_write(addr: int, data: bytes) -> bytes:
 
 
 def rle_encode(data: bytes) -> bytes:
-    """PackBits-style RLE matching C64 MEM_RLE (0x07):
-    - 0x80 | (count - 2): repeat next byte count times (2..129)
-    - 0x00 | (count - 1): literal copy of next count bytes (1..128)
-    """
-    out = bytearray()
-    n = len(data)
-    i = 0
-    while i < n:
-        run = 1
-        while i + run < n and data[i + run] == data[i] and run < 129:
-            run += 1
-        if run >= 3 or (run == 2 and i + 2 == n):
-            out.append(0x80 | (run - 2))
-            out.append(data[i])
-            i += run
-            continue
-        lit_start = i
-        i += 1
-        while i < n and (i - lit_start) < 128:
-            if i + 2 < n and data[i] == data[i + 1] == data[i + 2]:
-                break
-            i += 1
-        lit_len = i - lit_start
-        out.append(lit_len - 1)
-        out.extend(data[lit_start:i])
-    return bytes(out)
+    """PackBits-style RLE via libc64streamer.so matching C64 MEM_RLE (0x07) / MEM_XOR_RLE (0x0B)."""
+    if not data:
+        return b""
+    max_out = len(data) + (len(data) // 128) + 4
+    dst = ctypes.create_string_buffer(max_out)
+    n = c64_lib.c64_rle_encode(data, len(data), dst, max_out)
+    if n < 0:
+        raise RuntimeError("c64_rle_encode failed")
+    return dst.raw[:n]
 
 
 def rle_decode(data: bytes) -> bytes:
@@ -378,17 +365,15 @@ def poll_ack(sock: socket.socket, expected_host: str | None = None) -> int | Non
 
 
 def pack_u8_to_digi4(pcm_u8: bytes, gain: float = 2.0) -> bytes:
-    """Convert unsigned 8-bit PCM samples (centered at 128) into packed 4-bit nibble pairs."""
-    n = len(pcm_u8) & ~1
-    out = bytearray(n // 2)
-    scale = (15.0 / 255.0) * gain
-    for i in range(0, n, 2):
-        s0 = int(round(7.5 + (pcm_u8[i] - 127.5) * scale))
-        s1 = int(round(7.5 + (pcm_u8[i + 1] - 127.5) * scale))
-        s0 = 0 if s0 < 0 else (15 if s0 > 15 else s0)
-        s1 = 0 if s1 < 0 else (15 if s1 > 15 else s1)
-        out[i >> 1] = (s0 << 4) | s1
-    return bytes(out)
+    """Convert unsigned 8-bit PCM samples into packed 4-bit nibble pairs via libc64streamer.so."""
+    pairs = len(pcm_u8) // 2
+    if pairs == 0:
+        return b""
+    dst = ctypes.create_string_buffer(pairs)
+    n = c64_lib.c64_pack_u8_to_digi4(pcm_u8, len(pcm_u8), ctypes.c_float(gain), dst, pairs)
+    if n < 0:
+        raise RuntimeError("c64_pack_u8_to_digi4 failed")
+    return dst.raw[:n]
 
 
 def chunk_flip(vic_bank: int, d018: int, d016: int = 0x08, d011: int = 0x1B) -> bytes:

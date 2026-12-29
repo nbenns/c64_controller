@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 
+from host.decoder import decode_packet_chunks
 from host.streamer import (
     build_packet,
     build_sid_registers,
@@ -54,6 +55,7 @@ def c64_simulated_receiver() -> None:
     global running, c64_state
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind((HOST, PORT))
     sock.settimeout(0.5)
 
@@ -61,123 +63,57 @@ def c64_simulated_receiver() -> None:
 
     while running:
         try:
-            data, _ = sock.recvfrom(512)
+            data, _ = sock.recvfrom(1500)
         except socket.timeout:
             continue
 
-        if len(data) < 4:
-            continue
-
-        magic, version, seq, chunk_count = struct.unpack("<BBBB", data[:4])
-
-        # Validate protocol header
-        if magic != 0xC6 or version != 0x01:
+        try:
+            seq, chunks = decode_packet_chunks(data)
+        except ValueError:
             continue
 
         c64_state["packets_rx"] += 1
         c64_state["last_seq"] = seq
 
-        # Parse chunks
-        offset = 4
-        for _ in range(chunk_count):
-            if offset >= len(data):
-                break
-            chunk_id = data[offset]
-
+        for chunk in chunks:
+            chunk_id = chunk[0]
             if chunk_id == 0x05:  # CHUNK_PING
-                if offset + 2 <= len(data):
-                    token = data[offset + 1]
-                    c64_state["vic_border"] = token & 0x0F
-                offset += 2
+                c64_state["vic_border"] = chunk[1] & 0x0F
             elif chunk_id == 0x02:  # CHUNK_SID_FRAME
-                if offset + 26 <= len(data):
-                    sid_bytes = list(data[offset + 1 : offset + 26])
-                    c64_state["sid_regs"] = sid_bytes
-                    c64_state["sid_ring_count"] += 1
-                offset += 26
+                c64_state["sid_regs"] = list(chunk[1:26])
+                c64_state["sid_ring_count"] += 1
             elif chunk_id == 0x01:  # CHUNK_MEM_WRITE
-                if offset + 5 <= len(data):
-                    addr, length = struct.unpack("<HH", data[offset + 1 : offset + 5])
-                    payload = data[offset + 5 : offset + 5 + length]
-                    for idx, b in enumerate(payload):
-                        c64_state["ram"][addr + idx] = b
-                    offset += 5 + length
-                else:
-                    break
+                addr, _ = struct.unpack("<HH", chunk[1:5])
+                for idx, b in enumerate(chunk[5:]):
+                    c64_state["ram"][addr + idx] = b
             elif chunk_id == 0x04:  # CHUNK_FLIP
-                if offset + 5 <= len(data):
-                    bank, d018, d016, d011 = struct.unpack("<BBBB", data[offset + 1 : offset + 5])
-                    c64_state["vic_bank"] = bank
-                    c64_state["vic_d018"] = d018
-                    c64_state["flips_count"] += 1
-                    offset += 5
-                else:
-                    break
+                bank, d018, _, _ = struct.unpack("<BBBB", chunk[1:5])
+                c64_state["vic_bank"] = bank
+                c64_state["vic_d018"] = d018
+                c64_state["flips_count"] += 1
             elif chunk_id == 0x03:  # CHUNK_RASTER_LIST
-                if offset + 2 <= len(data):
-                    count = data[offset + 1]
-                    if offset + 2 + (count * 3) <= len(data):
-                        splits = []
-                        for idx in range(count):
-                            base = offset + 2 + idx * 3
-                            splits.append((data[base], data[base + 1], data[base + 2]))
-                        c64_state["raster_splits"] = splits
-                        offset += 2 + (count * 3)
-                    else:
-                        break
-                else:
-                    break
+                count = chunk[1]
+                c64_state["raster_splits"] = [
+                    (chunk[2 + i * 3], chunk[3 + i * 3], chunk[4 + i * 3])
+                    for i in range(count)
+                ]
             elif chunk_id == 0x06:  # CHUNK_SPRITE_LIST
-                if offset + 2 <= len(data):
-                    count = data[offset + 1]
-                    if offset + 2 + (count * 5) <= len(data):
-                        sprites = []
-                        for idx in range(count):
-                            base = offset + 2 + idx * 5
-                            sprites.append(tuple(data[base : base + 5]))
-                        c64_state["sprites"] = sprites
-                        offset += 2 + (count * 5)
-                    else:
-                        break
-                else:
-                    break
+                count = chunk[1]
+                c64_state["sprites"] = [
+                    tuple(chunk[2 + i * 5 : 7 + i * 5])
+                    for i in range(count)
+                ]
             elif chunk_id == 0x07:  # CHUNK_MEM_RLE
-                if offset + 5 <= len(data):
-                    addr, enc_len = struct.unpack("<HH", data[offset + 1 : offset + 5])
-                    if offset + 5 + enc_len <= len(data):
-                        decoded = rle_decode(data[offset + 5 : offset + 5 + enc_len])
-                        for i, b in enumerate(decoded):
-                            c64_state["ram"][addr + i] = b
-                        offset += 5 + enc_len
-                    else:
-                        break
-                else:
-                    break
+                addr, _ = struct.unpack("<HH", chunk[1:5])
+                for i, b in enumerate(rle_decode(chunk[5:])):
+                    c64_state["ram"][addr + i] = b
             elif chunk_id == 0x08:  # CHUNK_DIGI_PCM
-                if offset + 2 <= len(data):
-                    count = data[offset + 1]
-                    if offset + 2 + count <= len(data):
-                        c64_state["digi_bytes"].extend(data[offset + 2 : offset + 2 + count])
-                        offset += 2 + count
-                    else:
-                        break
-                else:
-                    break
+                c64_state["digi_bytes"].extend(chunk[2:])
             elif chunk_id == 0x09:  # CHUNK_MEM_SPARSE
-                if offset + 2 <= len(data):
-                    count = data[offset + 1]
-                    if offset + 2 + count * 3 <= len(data):
-                        for idx in range(count):
-                            b = offset + 2 + idx * 3
-                            addr = data[b] | (data[b + 1] << 8)
-                            c64_state["ram"][addr] = data[b + 2]
-                        offset += 2 + count * 3
-                    else:
-                        break
-                else:
-                    break
-            else:
-                break
+                count = chunk[1]
+                for i in range(count):
+                    b = 2 + i * 3
+                    c64_state["ram"][chunk[b] | (chunk[b + 1] << 8)] = chunk[b + 2]
 
     sock.close()
 

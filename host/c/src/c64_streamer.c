@@ -392,30 +392,99 @@ void c64_streamer_destroy(c64_streamer_t *streamer) {
     free(streamer);
 }
 
-int c64_streamer_poll_hello(c64_streamer_t *streamer, uint16_t *port) {
-    if (!streamer || !port) return 0;
-    int found = 0;
+int c64_rle_encode(const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_max) {
+    size_t i = 0;
+    size_t out = 0;
+
+    if (!dst || (!src && src_len > 0)) return -1;
+
+    while (i < src_len) {
+        size_t run = 1;
+        while (i + run < src_len && src[i + run] == src[i] && run < 129) {
+            run++;
+        }
+        if (run >= 3 || (run == 2 && i + 2 == src_len)) {
+            if (out + 2 > dst_max) return -1;
+            dst[out++] = (uint8_t)(0x80 | (run - 2));
+            dst[out++] = src[i];
+            i += run;
+            continue;
+        }
+        {
+            size_t lit_start = i;
+            size_t lit_len;
+            i++;
+            while (i < src_len && (i - lit_start) < 128) {
+                if (i + 2 < src_len && src[i] == src[i + 1] && src[i] == src[i + 2]) {
+                    break;
+                }
+                i++;
+            }
+            lit_len = i - lit_start;
+            if (out + 1 + lit_len > dst_max) return -1;
+            dst[out++] = (uint8_t)(lit_len - 1);
+            memcpy(&dst[out], &src[lit_start], lit_len);
+            out += lit_len;
+        }
+    }
+    return (int)out;
+}
+
+int c64_pack_u8_to_digi4(const uint8_t *pcm_u8, size_t sample_count, float gain, uint8_t *dst, size_t dst_max) {
+    size_t pairs = sample_count / 2;
+    size_t i;
+    float scale = (15.0f / 255.0f) * gain;
+
+    if (!dst || (!pcm_u8 && pairs > 0)) return -1;
+    if (pairs > dst_max) return -1;
+
+    for (i = 0; i < pairs; i++) {
+        float f0 = 7.5f + ((float)pcm_u8[i * 2] - 127.5f) * scale;
+        float f1 = 7.5f + ((float)pcm_u8[i * 2 + 1] - 127.5f) * scale;
+        int s0 = (int)(f0 >= 0.0f ? f0 + 0.5f : f0 - 0.5f);
+        int s1 = (int)(f1 >= 0.0f ? f1 + 0.5f : f1 - 0.5f);
+        if (s0 < 0) s0 = 0; else if (s0 > 15) s0 = 15;
+        if (s1 < 0) s1 = 0; else if (s1 > 15) s1 = 15;
+        dst[i] = (uint8_t)((s0 << 4) | s1);
+    }
+    return (int)pairs;
+}
+
+int c64_streamer_poll_replies(c64_streamer_t *streamer, uint16_t *hello_port, uint8_t *ack_token) {
+    int flags = 0;
+    uint16_t last_port = 0;
+    if (!streamer) return 0;
+
     for (;;) {
-        char data[64];
+        uint8_t data[64];
         struct sockaddr_in from;
 #if defined(_WIN32)
         int fromlen = sizeof(from);
 #else
         socklen_t fromlen = sizeof(from);
 #endif
-        int n = (int)recvfrom(streamer->sock, data, sizeof(data) - 1, 0,
+        int n = (int)recvfrom(streamer->sock, (char *)data, sizeof(data) - 1, 0,
                               (struct sockaddr *)&from, &fromlen);
         if (n <= 0) break;
-        data[n] = '\0';
-        if (strncmp(data, C64_HELLO_MAGIC, sizeof(C64_HELLO_MAGIC) - 1) == 0) {
-            *port = ntohs(from.sin_port);
-            found = 1;
+        if (n >= (int)(sizeof(C64_HELLO_MAGIC) - 1) &&
+            memcmp(data, C64_HELLO_MAGIC, sizeof(C64_HELLO_MAGIC) - 1) == 0) {
+            last_port = ntohs(from.sin_port);
+            if (hello_port) *hello_port = last_port;
+            flags |= C64_REPLY_HELLO;
+        } else if (n == 2 && data[0] == C64_ACK_MAGIC) {
+            if (ack_token) *ack_token = data[1];
+            flags |= C64_REPLY_ACK;
         }
     }
-    if (found) {
-        streamer->target_addr.sin_port = htons(*port);
+    if (flags & C64_REPLY_HELLO) {
+        streamer->target_addr.sin_port = htons(last_port);
     }
-    return found;
+    return flags;
+}
+
+int c64_streamer_poll_hello(c64_streamer_t *streamer, uint16_t *port) {
+    if (!streamer || !port) return 0;
+    return (c64_streamer_poll_replies(streamer, port, NULL) & C64_REPLY_HELLO) ? 1 : 0;
 }
 
 int c64_streamer_send_packet(c64_streamer_t *streamer, const uint8_t *buf, size_t len) {

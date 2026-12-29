@@ -35,9 +35,9 @@ host-test: host-lib
 host-dry-run: host-lib
 	python3 host/streamer.py --dry-run --ping
 
-c64: c64/src/engine.s c64/c64-asm.cfg
-	ca65 -t none -o c64/src/engine.o c64/src/engine.s
-	ld65 -C c64/c64-asm.cfg -o c64/engine.prg c64/src/engine.o
+c64: c64/src/engine.s c64/c64-asm.cfg $(wildcard c64/src/*.inc)
+	ca65 -g -t none -o c64/src/engine.o c64/src/engine.s
+	ld65 -C c64/c64-asm.cfg --dbgfile c64/engine.dbg -o c64/engine.prg c64/src/engine.o
 
 run-vice: c64 host-lib
 	python3 scripts/run_vice.py --stream
@@ -52,4 +52,4 @@ discover:
 	python3 tools/discover_c64.py
 
 clean:
-	rm -rf host/c/libc64streamer.so host/c/build c64/src/engine.o c64/engine.prg c64/engine.map c64/engine.lst
+	rm -rf host/c/libc64streamer.so host/c/build c64/src/engine.o c64/engine.prg c64/engine.dbg c64/engine.map c64/engine.lst

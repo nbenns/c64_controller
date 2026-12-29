@@ -45,6 +45,8 @@ from host.streamer import (
     to_c64_screen_codes,
 )
 
+from host.transport import UdpClient
+
 # Double-buffered screens in VIC Bank 0 ($0000-$3FFF), both using ROM charset ($1000-$1FFF):
 #   - Status/idle screen: $0400 ($D018 = $14) — untouched so engine stats reappear on exit
 #   - Demo Buffer A:      $3000 ($D018 = $C4)
@@ -423,16 +425,9 @@ def main() -> None:
         scroll_text = scroll_text.ljust(40)
     scroll_codes = to_c64_screen_codes(scroll_text)
 
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    try:
-        sock.bind(("0.0.0.0", args.source_port))
-    except OSError as exc:
-        print(f"[demo] WARNING: could not bind local source port {args.source_port}: {exc}", file=sys.stderr)
-    sock.setblocking(False)
-
-    expected_host = args.host if all(c.isdigit() or c == "." for c in args.host) else None
-    target = (args.host, args.port)
+    client = UdpClient(args.host, args.port, args.source_port)
+    sock = client.sock
+    target = client.target
     print(f"[demo] Starting combined demo -> {target[0]}:{target[1]} ({frame_hz} fps {region}, "
           f"duration={'forever' if args.duration <= 0 else f'{args.duration:.0f}s'})")
 
@@ -441,7 +436,7 @@ def main() -> None:
     init_pkts = build_screen_init_packets(seq)
     for init_pkt in init_pkts:
         if not args.dry_run:
-            sock.sendto(init_pkt, target)
+            client.send(init_pkt)
             time.sleep(0.015)
         seq = (seq + 1) & 0xFF
 
@@ -452,10 +447,8 @@ def main() -> None:
 
     try:
         while max_frames is None or frame < max_frames:
-            peer = poll_hello(sock, expected_host)
-            if peer is not None and peer[1] != target[1]:
-                target = (target[0], peer[1])
-                print(f"[demo] C64U-HELLO: switched destination port to {target[1]}", file=sys.stderr)
+            client.poll_replies()
+            target = client.target
 
             pkt = build_demo_frame(
                 frame,

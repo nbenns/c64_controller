@@ -5,6 +5,7 @@
 *.bin
 *.map
 *.lbl
+*.dbg
 *.so
 host/c/build/
 

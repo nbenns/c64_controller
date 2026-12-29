@@ -75,6 +75,14 @@ int c64_packet_add_mem_xor_rle(uint8_t *buf, size_t max_len, uint16_t addr, uint
 int c64_packet_add_ack_req(uint8_t *buf, size_t max_len, uint8_t token);
 int c64_packet_add_reu_play(uint8_t *buf, size_t max_len, uint8_t cmd);
 
+#define C64_ACK_MAGIC     0xA6
+#define C64_REPLY_HELLO   0x01
+#define C64_REPLY_ACK     0x02
+
+/* Codec helpers (PackBits RLE matching MEM_RLE/MEM_XOR_RLE, 4-bit digi PCM packing) */
+int c64_rle_encode(const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_max);
+int c64_pack_u8_to_digi4(const uint8_t *pcm_u8, size_t sample_count, float gain, uint8_t *dst, size_t dst_max);
+
 /* Transport API */
 c64_streamer_t* c64_streamer_create(const char *host, uint16_t port);
 void c64_streamer_destroy(c64_streamer_t *streamer);
@@ -82,6 +90,9 @@ int c64_streamer_send_packet(c64_streamer_t *streamer, const uint8_t *buf, size_
 /* Firmware < 3.16 fallback: read a queued C64U-HELLO and return its source port in *port.
    Returns 1 when a HELLO was received, 0 otherwise. */
 int c64_streamer_poll_hello(c64_streamer_t *streamer, uint16_t *port);
+/* Drain queued UDP replies without discarding either type.
+   Returns bitmask: C64_REPLY_HELLO (0x01) and/or C64_REPLY_ACK (0x02). */
+int c64_streamer_poll_replies(c64_streamer_t *streamer, uint16_t *hello_port, uint8_t *ack_token);
 
 #ifdef __cplusplus
 }
