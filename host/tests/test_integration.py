@@ -17,6 +17,7 @@ from host.streamer import (
     chunk_flip,
     chunk_mem_write,
     chunk_ping,
+    chunk_raster_list,
     chunk_sid_frame,
 )
 
@@ -29,6 +30,7 @@ c64_state = {
     "vic_bg0": 0x00,       # $D021
     "vic_bank": 0,         # CIA2 $DD00 bank
     "vic_d018": 0x14,      # VIC setup
+    "raster_splits": [],   # Queued RASTER_LIST entries [(line, reg_lo, val), ...]
     "ram": {},             # Memory writes
     "sid_regs": [0] * 25,  # $D400-$D418
     "sid_ring_count": 0,
@@ -108,7 +110,11 @@ def c64_simulated_receiver() -> None:
                 if offset + 2 <= len(data):
                     count = data[offset + 1]
                     if offset + 2 + (count * 3) <= len(data):
-                        # In the real C64 this queues splits; here we just parse it
+                        splits = []
+                        for idx in range(count):
+                            base = offset + 2 + idx * 3
+                            splits.append((data[base], data[base + 1], data[base + 2]))
+                        c64_state["raster_splits"] = splits
                         offset += 2 + (count * 3)
                     else:
                         break
@@ -131,16 +137,18 @@ def run_integration_test() -> bool:
     print("[integration-test] Border state before packet send:", c64_state["vic_border"])
     assert c64_state["vic_border"] == 0x05, "C64 socket init should set border to GREEN (0x05)"
 
-    # Send PING + SID_FRAME + MEM_WRITE + FLIP datagram over real UDP socket
+    # Send PING + SID_FRAME + MEM_WRITE + RASTER_LIST + FLIP datagram over real UDP socket
     sender_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sid_data = build_sid_registers(440.0, gate=True)
     mem_data = b"DOUBLE BUFFER TEST"
+    expected_splits = [(100, 0x20, 0x02), (180, 0x21, 0x06)]
     pkt = build_packet(
         seq=42,
         chunks=[
             chunk_ping(token=0x03),
             chunk_sid_frame(sid_data),
             chunk_mem_write(0x4000, mem_data),
+            chunk_raster_list(expected_splits),
             chunk_flip(vic_bank=1, d018=0x14),
         ],
     )
@@ -152,6 +160,7 @@ def run_integration_test() -> bool:
     print("[integration-test] Border state after PING packet send:", c64_state["vic_border"])
     print("[integration-test] SID ring frames received by simulator:", c64_state["sid_ring_count"])
     print("[integration-test] Memory writes received at 0x4000:", bytes([c64_state["ram"].get(0x4000 + i, 0) for i in range(len(mem_data))]))
+    print("[integration-test] Raster splits received by simulator:", c64_state["raster_splits"])
     print("[integration-test] Simulated VIC Bank FLIP count:", c64_state["flips_count"])
 
     success = (
@@ -159,6 +168,7 @@ def run_integration_test() -> bool:
         and c64_state["last_seq"] == 42
         and c64_state["vic_border"] == 0x03
         and c64_state["sid_ring_count"] == 1
+        and c64_state["raster_splits"] == expected_splits
         and c64_state["flips_count"] == 1
         and c64_state["vic_bank"] == 1
         and c64_state["vic_d018"] == 0x14

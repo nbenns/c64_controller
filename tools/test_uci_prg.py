@@ -508,15 +508,18 @@ def main():
     assert not cpu.i, "CLI did not enable IRQs"
     print("[uci-test] UCI state machine, IDENTIFY, probe and OPEN_UDP_LOCAL: PASSED")
 
-    # Verify minimal vblank raster IRQ fires cleanly and increments heartbeat at $0427
-    hb_before = io.screen[0x0427 - 0x0400]
+    # Verify vblank raster IRQ fires cleanly, ACKs $D019, and keeps CIA1 masked
+    irq_vec = cpu.mem[0xFFFE] | (cpu.mem[0xFFFF] << 8)
+    saw_irq_vblank = False
     io.vic["d019"] = io.vic.get("d019", 0) | 0x81
     io.cia1_flag |= 0x01  # must stay masked!
     for _ in range(100):
         cpu.step()
-    assert io.screen[0x0427 - 0x0400] == ((hb_before + 1) & 0xFF), "vblank raster IRQ did not increment $0427"
+        if irq_vec <= cpu.pc <= irq_vec + 2:
+            saw_irq_vblank = True
+    assert saw_irq_vblank, f"vblank raster IRQ did not jump to ${irq_vec:04X}"
     assert not (io.vic.get("d019", 0) & 0x81), "vblank raster IRQ did not ACK $D019"
-    print("[uci-test] Step A minimal vblank raster IRQ ($0427 heartbeat + $D019 ACK): PASSED")
+    print("[uci-test] Step A minimal vblank raster IRQ ($FFFE entry + $D019 ACK): PASSED")
 
     # Send PING datagram from a sender with source port 6400
     io.uci.incoming.append(build_packet(1, [chunk_ping(3)]))

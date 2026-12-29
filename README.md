@@ -26,7 +26,6 @@ A raster-synchronized remote demo engine where a modern host (PC / Raspberry Pi)
 3. On the C64: `LOAD "/Temp/engine.prg",8,1` then `RUN`.
    - Green border = socket ready (red = UCI not detected, purple = UCI command failed/timeout with diagnostics on rows 2/4/5/6).
    - Row 2 shows `LOCAL`/`REMOTE`, the bound port (`PORT=1900` on firmware 3.16+), and the socket handle.
-   - Row 0, col 39 (`$0427`) cycles at 50/60 Hz as a vblank raster IRQ heartbeat.
 4. From the host (with the C64 already running; add `--ntsc` on NTSC machines for 60 fps and the 1,022,727 Hz SID clock):
    - `python3 host/streamer.py --host <C64_IP> --ping --token 3`
    - `python3 host/streamer.py --host <C64_IP> --ntsc --stream-audio`

@@ -1052,7 +1052,7 @@ def emit_helpers(a: Asm) -> None:
     a.op("RTS")
 
     # Vblank raster IRQ (line 250):
-    #   - Idle (no SID, no FLIP): ~54 cycles incl. 7-cycle entry
+    #   - Idle (no SID, no FLIP, no RASTER): ~58 cycles incl. 7-cycle entry
     #   - Pop 25 SID bytes (unrolled): +~254 cycles
     #   - Atomic FLIP ($DD00/$D018/$D016/$D011): +~55 cycles
     # Never touches UCI ($DF1C-$DF1F) — see AGENTS.md Rule #1.
@@ -1062,7 +1062,6 @@ def emit_helpers(a: Asm) -> None:
     a.op("PHA")             # 3
     a.op("LDA", "#$01")     # 2
     a.op("STA", "$D019")    # 4 - ACK VIC raster IRQ
-    a.op("INC", "$0427")    # 6 - 50/60 Hz visual heartbeat at row 0, col 39
 
     # 1. Pop 25 bytes from $C000 ring buffer to SID $D400-$D418 if a frame is queued
     a.op("LDY", f"${ZP_SID_TAIL:02X}")  # 3

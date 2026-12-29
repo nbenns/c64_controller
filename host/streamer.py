@@ -11,13 +11,41 @@ import struct
 import sys
 import time
 
+class _C64RasterEntry(ctypes.Structure):
+    _fields_ = [("line", ctypes.c_uint8), ("reg_lo", ctypes.c_uint8), ("val", ctypes.c_uint8)]
+
+
+def _configure_c64_lib(lib: ctypes.CDLL) -> None:
+    lib.c64_packet_init.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint8]
+    lib.c64_packet_init.restype = ctypes.c_int
+    lib.c64_packet_add_ping.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint8]
+    lib.c64_packet_add_ping.restype = ctypes.c_int
+    lib.c64_packet_add_sid_frame.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
+    lib.c64_packet_add_sid_frame.restype = ctypes.c_int
+    lib.c64_packet_add_mem_write.argtypes = [
+        ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_void_p
+    ]
+    lib.c64_packet_add_mem_write.restype = ctypes.c_int
+    lib.c64_packet_add_flip.argtypes = [
+        ctypes.c_void_p, ctypes.c_size_t,
+        ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8,
+    ]
+    lib.c64_packet_add_flip.restype = ctypes.c_int
+    lib.c64_packet_add_raster_list.argtypes = [
+        ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint8, ctypes.POINTER(_C64RasterEntry)
+    ]
+    lib.c64_packet_add_raster_list.restype = ctypes.c_int
+
+
 LIB_PATH = os.path.join(os.path.dirname(__file__), "c", "libc64streamer.so")
 c64_lib = None
 if os.path.exists(LIB_PATH):
     try:
         c64_lib = ctypes.CDLL(LIB_PATH)
+        _configure_c64_lib(c64_lib)
     except Exception as e:
         print(f"[warning] Could not load {LIB_PATH}: {e}", file=sys.stderr)
+        c64_lib = None
 
 MAGIC = 0xC6
 VERSION = 0x01
@@ -30,8 +58,54 @@ CHUNK_FLIP = 0x04
 CHUNK_PING = 0x05
 
 
+def _build_packet_c(seq: int, chunks: list[bytes]) -> bytes | None:
+    """Delegate packet construction to libc64streamer.so when loaded."""
+    if c64_lib is None:
+        return None
+    total = 4 + sum(len(c) for c in chunks)
+    buf = ctypes.create_string_buffer(max(total, 4))
+    n = c64_lib.c64_packet_init(buf, len(buf), seq & 0xFF)
+    if n < 0:
+        return None
+    for chunk in chunks:
+        if not chunk:
+            return None
+        cid = chunk[0]
+        if cid == CHUNK_PING and len(chunk) == 2:
+            n = c64_lib.c64_packet_add_ping(buf, len(buf), chunk[1])
+        elif cid == CHUNK_SID_FRAME and len(chunk) == 26:
+            n = c64_lib.c64_packet_add_sid_frame(buf, len(buf), chunk[1:])
+        elif cid == CHUNK_MEM_WRITE and len(chunk) >= 5:
+            addr, data_len = struct.unpack("<HH", chunk[1:5])
+            if len(chunk) != 5 + data_len:
+                return None
+            n = c64_lib.c64_packet_add_mem_write(buf, len(buf), addr, data_len, chunk[5:] if data_len else None)
+        elif cid == CHUNK_FLIP and len(chunk) == 5:
+            n = c64_lib.c64_packet_add_flip(buf, len(buf), chunk[1], chunk[2], chunk[3], chunk[4])
+        elif cid == CHUNK_RASTER_LIST and len(chunk) >= 2:
+            count = chunk[1]
+            if len(chunk) != 2 + count * 3:
+                return None
+            if count > 0:
+                arr = (_C64RasterEntry * count)()
+                for i in range(count):
+                    arr[i] = _C64RasterEntry(chunk[2 + i * 3], chunk[3 + i * 3], chunk[4 + i * 3])
+                n = c64_lib.c64_packet_add_raster_list(buf, len(buf), count, arr)
+            else:
+                n = c64_lib.c64_packet_add_raster_list(buf, len(buf), 0, None)
+        else:
+            return None
+        if n < 0:
+            return None
+    return buf.raw[:n]
+
+
 def build_packet(seq: int, chunks: list[bytes]) -> bytes:
     """Build packed datagram with 4-byte header: magic(0xC6), version(0x01), seq, chunk_count."""
+    if c64_lib is not None:
+        built = _build_packet_c(seq, chunks)
+        if built is not None:
+            return built
     header = struct.pack("<BBBB", MAGIC, VERSION, seq & 0xFF, len(chunks))
     return header + b"".join(chunks)
 

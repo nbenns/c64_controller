@@ -4,7 +4,7 @@
 |---|---|---|
 | `$0002`–`$001A` | 25 B | Engine zero page (UCI state, SID head/tail, FLIP staging, raster split state) |
 | `$00F0`–`$00F4` | 5 B | Temp pointers for `MEM_WRITE` and ASCII screen copy (`$FB`–`$FE` kept free) |
-| `$0400`–`$07E7` | 1 KB | Default Screen RAM (status UI; `$0427` = vblank IRQ heartbeat) |
+| `$0400`–`$07E7` | 1 KB | Default Screen RAM (status UI) |
 | `$0801`–`$118D` | ~2.4 KB | Unified `c64/engine.prg` (BASIC stub + UCI driver + main loop + IRQ handlers) |
 | `$1000`–`$1FFF` | 4 KB | VIC-II Bank 0 Character ROM shadow (always visible to VIC-II in Bank 0) |
 | `$3000`–`$33E7` | 1 KB | **Demo Screen Buffer A** (`$D018 = $C4`, used by `host/demo.py` with ROM charset) |
