@@ -420,10 +420,10 @@ def build_copper_bars(bar_count: int, frame: int) -> list[tuple[int, int, int]]:
     if not 1 <= bar_count <= COPPER_MAX_BARS:
         raise ValueError(f"copper bar count must be between 1 and {COPPER_MAX_BARS}, got {bar_count}")
 
-    # Single classic symmetric bar (exact original look)
+    # Single classic symmetric bar sweeping the full visible height (lines 54..246)
     if bar_count == 1:
         bar_colors = [6, 14, 3, 1, 3, 14, 6, 0]
-        base_line = int(125 + 45 * math.sin(frame * 0.08))
+        base_line = int(134 + 80 * math.sin(frame * 0.08))
         entries: list[tuple[int, int, int]] = []
         for i, col in enumerate(bar_colors):
             line = base_line + i * 4
@@ -434,7 +434,7 @@ def build_copper_bars(bar_count: int, frame: int) -> list[tuple[int, int, int]]:
         entries.append((restore_line, 0x21, 0x00))
         return entries
 
-    # Multiple distinct colored bars weaving in phase across lines 96..240
+    # Multiple distinct colored bars weaving full-screen across lines 52..246
     # Use a tighter 3-color gradient when >= 5 bars so total splits stay well under 80
     step = 4 if bar_count <= 4 else 3
     line_color: dict[int, int] = {}
@@ -442,12 +442,12 @@ def build_copper_bars(bar_count: int, frame: int) -> list[tuple[int, int, int]]:
         full_pal = COPPER_BAR_PALETTES[b % len(COPPER_BAR_PALETTES)]
         pal = full_pal if bar_count <= 4 else (full_pal[0], full_pal[2], full_pal[3], full_pal[2], full_pal[0])
         phase = frame * (0.065 + b * 0.008) + b * (2.0 * math.pi / bar_count)
-        center = int(162 + 48 * math.sin(phase))
+        center = int(148 + 84 * math.sin(phase))
         top = center - (len(pal) * step) // 2
         for i, col in enumerate(pal):
             for dy in range(step):
                 ln = top + i * step + dy
-                if 96 <= ln < 245:
+                if 52 <= ln < 246:
                     line_color[ln] = col
 
     entries = []
@@ -756,7 +756,7 @@ def run_unit_tests() -> None:
             assert 2 <= len(c_entries) <= 80, f"bars={n_bars} frame={fr} len={len(c_entries)}"
             prev = 0
             for ln, reg, val in c_entries:
-                assert 92 < ln < 250 and ln >= prev and reg in (0x20, 0x21) and 0 <= val <= 15
+                assert 50 < ln < 250 and ln >= prev and reg in (0x20, 0x21) and 0 <= val <= 15
                 prev = ln
 
     # Test C64U-HELLO discovery (older firmware with ephemeral local UDP port)
