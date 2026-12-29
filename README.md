@@ -140,7 +140,7 @@ Audio flags: `--audio-rate HZ` (default `3000`), `--audio-device NAME`, `--gain 
 
 #### `host/python/mcp_server.py` — OpenCode MCP Server
 Zero-dependency JSON-RPC 2.0 stdio MCP server exposing the full C64 engine to AI agents (configured in `opencode.jsonc` under `mcp.servers.c64`). UDP port `6400` is opened lazily on the first send command and released by `c64_disconnect` (default `restore: true`).
-- **Tools:** `c64_status`, `c64_configure`, `c64_discover`, `c64_ping`, `c64_disconnect`, `c64_canvas_init`, `c64_canvas_draw` (batched `clear`/`point`/`line`/`rect`/`circle`/`ellipse`), `c64_canvas_present`, `c64_canvas_flush`, `c64_write_text`, `c64_show_bitmap`, `c64_set_copper_bars`, `c64_set_sprites`, `c64_play_sid_note`, `c64_reu_movie`, `c64_mem_write`, `c64_flip`, `c64_deploy`.
+- **Tools:** `c64_status`, `c64_configure`, `c64_discover`, `c64_ping`, `c64_disconnect`, `c64_canvas_init`, `c64_canvas_draw` (batched `clear`/`point`/`line`/`rect`/`circle`/`ellipse`), `c64_canvas_present`, `c64_canvas_flush`, `c64_write_text`, `c64_show_bitmap`, `c64_set_copper_bars`, `c64_set_sprites`, `c64_play_sid_note`, `c64_speak`, `c64_reu_movie`, `c64_mem_write`, `c64_flip`, `c64_deploy`.
 - **Env overrides:** `C64_HOST` (default `10.0.0.34`), `C64_PORT` (`6400`), `C64_NTSC` (`1`), `C64_DRY_RUN` (`0`).
 
 ### `host/python/movie.py` — REU Full-Screen Movie Encoder & Remote Player

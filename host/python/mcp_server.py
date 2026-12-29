@@ -25,7 +25,10 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
+import tempfile
+import time
 import traceback
 from typing import Any
 
@@ -40,8 +43,10 @@ from host.python.protocol import (
     SPRITE_MAX_COUNT,
     SPRITE_ORB_PTR,
     SPRITE_SHAPE_ADDR,
+    chunk_digi_pcm,
     chunk_flip,
     chunk_mem_write,
+    pack_u8_to_digi4,
 )
 from host.python.streamer import build_sid_registers, build_test_sprites, to_c64_screen_codes
 from host.python.video_codec import COLOR_RAM_ADDR, IDLE_D011, IDLE_D016, IDLE_D018
@@ -431,6 +436,22 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "c64_speak",
+        "description": "Synthesize speech (espeak-ng or flite) and stream it out of the C64 SID chip via 4-bit DIGI_PCM.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["text"],
+            "properties": {
+                "text": {"type": "string", "description": "Phrase for the C64 to speak"},
+                "engine": {"type": "string", "enum": ["espeak-ng", "flite"], "default": "espeak-ng"},
+                "rate_hz": {"type": "integer", "minimum": 1500, "maximum": 6000, "default": 5500},
+                "speed": {"type": "integer", "minimum": 80, "maximum": 260, "default": 120},
+                "pitch": {"type": "integer", "minimum": 0, "maximum": 99, "default": 42},
+                "gain": {"type": "number", "minimum": 0.2, "maximum": 4.0, "default": 1.8},
+            },
+        },
+    },
+    {
         "name": "c64_deploy",
         "description": "Upload c64/engine.prg to the Ultimate II+ over Ethernet FTP (/Temp/engine.prg).",
         "inputSchema": {
@@ -649,6 +670,89 @@ def call_tool(state: C64McpState, name: str, args: dict[str, Any] | None) -> dic
         s.send_chunks([chunk_flip(vic_bank, d018, d016=d016, d011=d011)])
         return {"vic_bank": vic_bank, "d018": f"0x{d018:02X}", "d016": f"0x{d016:02X}", "d011": f"0x{d011:02X}"}
 
+    if name == "c64_speak":
+        text = str(a["text"]).strip()
+        if not text:
+            raise ValueError("text must not be empty")
+        engine = str(a.get("engine", "espeak-ng"))
+        rate_hz = max(1500, min(6000, int(a.get("rate_hz", 5500))))
+        speed = max(80, min(260, int(a.get("speed", 120))))
+        pitch = max(0, min(99, int(a.get("pitch", 42))))
+        gain = max(0.2, min(4.0, float(a.get("gain", 1.8))))
+
+        s = state.ensure_session()
+        if state.dry_run:
+            return {"spoken": text, "engine": engine, "rate_hz": rate_hz, "dry_run": True}
+
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+            wav_path = tf.name
+        try:
+            if engine == "flite":
+                subprocess.run(["flite", "-t", text, "-o", wav_path], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            elif engine == "espeak-ng":
+                subprocess.run(
+                    ["espeak-ng", "-v", "en-us", "-s", str(speed), "-p", str(pitch), "-a", "200", "-w", wav_path, text],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            else:
+                raise ValueError(f"Unknown TTS engine: {engine!r}")
+
+            lp = min(2600, int(rate_hz * 0.44))
+            res = subprocess.run(
+                [
+                    "ffmpeg", "-loglevel", "error", "-y", "-i", wav_path,
+                    "-af", f"highpass=f=200,lowpass=f={lp},acompressor=threshold=0.08:ratio=8:attack=2:release=50:makeup=3.5,dynaudnorm=f=75:g=5,alimiter=limit=0.95",
+                    "-ac", "1", "-ar", str(rate_hz), "-f", "u8", "-",
+                ],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+        finally:
+            with contextlib.suppress(OSError):
+                os.remove(wav_path)
+
+        pcm_u8 = res.stdout
+        if len(pcm_u8) < 2:
+            raise ValueError("TTS produced no audio")
+        # Remove DC offset and drive 4-bit dynamic range cleanly (loud + intelligible!)
+        mean = sum(pcm_u8) / len(pcm_u8)
+        centered = bytes(max(0, min(255, int(round((b - mean) * gain + 128)))) for b in pcm_u8)
+        packed = pack_u8_to_digi4(centered, gain=1.0)
+        dur_s = len(packed) * 2 / rate_hz
+
+        s.mute_sid()
+        # CRITICAL: start DIGI_PCM FIRST so digi_publish_and_start doesn't overwrite $DD04/$DD05 back to $011E (3576 Hz)!
+        pos = 0
+        prime = packed[: min(180, len(packed))]
+        s.send_chunks([chunk_digi_pcm(prime)])
+        pos += len(prime)
+        s.set_digi_rate(rate_hz)
+        time.sleep(0.012)
+        if pos < len(packed):
+            p2 = packed[pos : pos + 180]
+            s.send_chunks([chunk_digi_pcm(p2)])
+            pos += len(p2)
+            time.sleep(0.012)
+
+        t0 = time.monotonic()
+        sent_after_prime = 0
+        step = 160
+        while pos < len(packed):
+            seg = packed[pos : pos + step]
+            s.send_chunks([chunk_digi_pcm(seg)])
+            pos += len(seg)
+            sent_after_prime += len(seg)
+            rem = (t0 + (sent_after_prime * 2) / rate_hz) - time.monotonic()
+            if rem > 0:
+                time.sleep(rem)
+
+        time.sleep(0.45)
+        s.stop_digi()
+        return {"spoken": text, "engine": engine, "rate_hz": rate_hz, "packed_bytes": len(packed), "duration_s": round(dur_s, 2)}
+
     if name == "c64_deploy":
         from scripts.deploy_c64 import deploy
 
@@ -764,7 +868,7 @@ def run_self_tests() -> None:
     assert handle_message(state, {"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
     listed = rpc("tools/list")
     names = {t["name"] for t in listed["tools"]}
-    assert {"c64_ping", "c64_canvas_init", "c64_canvas_draw", "c64_write_text", "c64_set_copper_bars", "c64_set_sprites", "c64_play_sid_note", "c64_show_bitmap", "c64_reu_movie", "c64_disconnect"} <= names
+    assert {"c64_ping", "c64_canvas_init", "c64_canvas_draw", "c64_write_text", "c64_set_copper_bars", "c64_set_sprites", "c64_play_sid_note", "c64_show_bitmap", "c64_reu_movie", "c64_speak", "c64_disconnect"} <= names
 
     # Ensure configure with dry_run does not open a UDP socket until first send
     st = tool("c64_configure", {"host": "127.0.0.1", "ntsc": True, "dry_run": True})
@@ -793,6 +897,7 @@ def run_self_tests() -> None:
     tool("c64_play_sid_note", {"freq_hz": 523.25})
     tool("c64_play_sid_note", {"mute": True})
     tool("c64_reu_movie", {"cmd": "stop"})
+    tool("c64_speak", {"text": "Hello C64", "rate_hz": 5500})
     tool("c64_mem_write", {"addr": "0xD020", "data_hex": "06"})
     tool("c64_flip", {"vic_bank": 0, "d018": "0x14"})
 
