@@ -68,6 +68,8 @@ ZP_DIGI_CUR     = $30   ; current packed digi byte
 ZP_DIGI_ON      = $31   ; 1 when CIA2 Timer A NMI digi playback is active
 ZP_DIGI_TMP_LO  = $32   ; main-loop staging write pointer for chunk_digi
 ZP_DIGI_TMP_HI  = $33
+ZP_ACK_PEND     = $34   ; 1 when ACK_REQ arrived in current READ_SOCKET
+ZP_ACK_TOKEN    = $35   ; token echoed in 2-byte [0xA6, token] UDP reply
 
 ZP_SRC_LO       = $F0
 ZP_SRC_HI       = $F1
@@ -148,6 +150,7 @@ start:
         sta ZP_DIGI_CUR
         sta ZP_DIGI_TAIL_LO
         sta ZP_DIGI_HEAD_LO
+        sta ZP_ACK_PEND
         lda #DIGI_RING_START
         sta ZP_DIGI_TAIL_HI
         sta ZP_DIGI_HEAD_HI
@@ -587,6 +590,9 @@ chunk_loop:
 :       cmp #$0B
         bne :+
         jmp chunk_xor_rle
+:       cmp #$0C
+        bne :+
+        jmp chunk_ack
 :
 read_finish:
         jsr uci_drain_and_ack
@@ -595,13 +601,19 @@ read_finish:
         lda #$00
         sta ZP_BURST
         jsr display_status_row4
-        jmp main_loop
+        jmp read_check_ack
 main_got_ok:
         lda ZP_BURST            ; draw "00,OK" once on idle->burst transition
-        bne :+
+        bne read_check_ack
         lda #$01
         sta ZP_BURST
         jsr display_status_row4
+read_check_ack:
+        lda ZP_ACK_PEND
+        beq :+
+        lda #$00
+        sta ZP_ACK_PEND
+        jsr send_ack
 :       jmp main_loop
 
 ; Read next byte straight from UCI $DF1E (handles Data More blocks).
@@ -1196,6 +1208,32 @@ xrle_done:
 xrle_abort:
         jmp read_finish
 
+; Queue 2-byte UDP ACK reply [0xA6, token] (sent after READ_SOCKET returns to Idle)
+chunk_ack:
+        jsr pkt_read_byte
+        sta ZP_ACK_TOKEN
+        lda #$01
+        sta ZP_ACK_PEND
+        dec ZP_CHUNKS
+        jmp chunk_loop
+
+; Send 2-byte [0xA6, token] via WRITE_SOCKET ($03 $11 <handle> $A6 <token>)
+send_ack:
+        lda #$05
+        sta ZP_CMD_LEN
+        lda #$03
+        sta CMD_BUF + 0
+        lda #$11
+        sta CMD_BUF + 1
+        lda ZP_SOCK
+        sta CMD_BUF + 2
+        lda #$A6
+        sta CMD_BUF + 3
+        lda ZP_ACK_TOKEN
+        sta CMD_BUF + 4
+        jsr uci_transaction
+        rts
+
 ; ============================================================================
 ; UCI Transaction Driver (main loop only)
 ; ============================================================================
@@ -1220,13 +1258,13 @@ uci_is_idle:
         and #$01                ; CMD_BUSY
         bne uci_wait_idle
 
-        ; Clear status string buffer so short statuses leave no stale bytes
+        ; Clear status string buffer (including byte 0!) so short statuses leave no stale bytes
         lda #$00
         ldx #$1F
 uci_clr_stat:
         sta STAT_BUF,x
         dex
-        bne uci_clr_stat
+        bpl uci_clr_stat
 
         ; Push command bytes (bit 5 = 0 -> UCI never asserts /IRQ)
         ldx #$00
@@ -1980,8 +2018,8 @@ show_hex_a:
 hex_nibble:
         cmp #$0A
         bcc hex_digit
-        clc
-        adc #$37
+        sec
+        sbc #$09                ; C64 screen codes 1..6 = 'A'..'F' (not PETSCII graphics!)
         rts
 hex_digit:
         clc

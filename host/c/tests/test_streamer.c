@@ -135,6 +135,12 @@ int main(void) {
     assert(len == 4 + 5 + 4 && buf[3] == 1);
     assert(memcmp(&buf[4], "\x0b\x00\x60\x04\x00\x83\x00\x00\xff", 9) == 0);
 
+    printf("[C Test] Testing c64_packet_add_ack_req...\n");
+    len = c64_packet_init(buf, sizeof(buf), 10);
+    assert(len == 4);
+    len = c64_packet_add_ack_req(buf, sizeof(buf), 0x42);
+    assert(len == 6 && buf[3] == 1 && buf[4] == C64_CHUNK_ACK_REQ && buf[5] == 0x42);
+
     printf("[C Test] All host C library serialization tests passed!\n");
     return 0;
 }

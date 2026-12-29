@@ -73,6 +73,8 @@ def _configure_c64_lib(lib: ctypes.CDLL) -> None:
         ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_void_p
     ]
     lib.c64_packet_add_mem_xor_rle.restype = ctypes.c_int
+    lib.c64_packet_add_ack_req.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint8]
+    lib.c64_packet_add_ack_req.restype = ctypes.c_int
 
 
 LIB_PATH = os.path.join(os.path.dirname(__file__), "c", "libc64streamer.so")
@@ -94,6 +96,7 @@ c64_lib = _load_c64_lib()
 MAGIC = 0xC6
 VERSION = 0x01
 HELLO_MAGIC = b"C64U-HELLO"
+ACK_MAGIC = 0xA6
 
 CHUNK_MEM_WRITE = 0x01
 CHUNK_SID_FRAME = 0x02
@@ -106,6 +109,7 @@ CHUNK_DIGI_PCM = 0x08
 CHUNK_MEM_SPARSE = 0x09
 CHUNK_MEM_NIBBLE = 0x0A
 CHUNK_MEM_XOR_RLE = 0x0B
+CHUNK_ACK_REQ = 0x0C
 
 DIGI_RATE_NTSC = 1022727 // 286   # 3576 Hz (CIA2 Timer A reload $011E)
 DIGI_RATE_PAL = 985248 // 286     # 3445 Hz (CIA2 Timer A reload $011E)
@@ -201,6 +205,8 @@ def build_packet(seq: int, chunks: list[bytes]) -> bytes:
             if len(chunk) != 5 + enc_len:
                 raise ValueError(f"MEM_XOR_RLE length mismatch: expected {5 + enc_len}, got {len(chunk)}")
             n = c64_lib.c64_packet_add_mem_xor_rle(buf, len(buf), addr, enc_len, chunk[5:] if enc_len else None)
+        elif cid == CHUNK_ACK_REQ and len(chunk) == 2:
+            n = c64_lib.c64_packet_add_ack_req(buf, len(buf), chunk[1])
         else:
             raise ValueError(f"Unsupported chunk id=0x{cid:02X} len={len(chunk)}")
         if n < 0:
@@ -330,6 +336,35 @@ def chunk_mem_xor_rle(addr: int, delta_or_encoded: bytes, pre_encoded: bool = Fa
     """Build CHUNK_MEM_XOR_RLE payload (chunk_id=0x0B, addr:u16, enc_len:u16, data)."""
     enc = delta_or_encoded if pre_encoded else rle_encode(delta_or_encoded)
     return struct.pack("<BHH", CHUNK_MEM_XOR_RLE, addr & 0xFFFF, len(enc) & 0xFFFF) + enc
+
+
+def chunk_ack_req(token: int) -> bytes:
+    """Build CHUNK_ACK_REQ payload (chunk_id=0x0C, token:u8)."""
+    return struct.pack("<BB", CHUNK_ACK_REQ, token & 0xFF)
+
+
+def poll_replies(sock: socket.socket, expected_host: str | None = None) -> tuple[tuple[str, int] | None, int | None]:
+    """Drain queued UDP replies, returning (hello_peer, latest_ack_token) without dropping either."""
+    hello_peer = None
+    last_tok = None
+    while True:
+        try:
+            data, addr = sock.recvfrom(512)
+        except (BlockingIOError, OSError):
+            break
+        if expected_host is not None and addr[0] != expected_host:
+            continue
+        if data.startswith(HELLO_MAGIC):
+            hello_peer = addr
+        elif len(data) == 2 and data[0] == ACK_MAGIC:
+            last_tok = data[1]
+    return hello_peer, last_tok
+
+
+def poll_ack(sock: socket.socket, expected_host: str | None = None) -> int | None:
+    """Drain queued UDP packets and return the latest ACK token (0..255), or None."""
+    _, tok = poll_replies(sock, expected_host)
+    return tok
 
 
 def pack_u8_to_digi4(pcm_u8: bytes, gain: float = 2.0) -> bytes:
@@ -617,6 +652,9 @@ def run_unit_tests() -> None:
     # Test MEM_XOR_RLE serialization
     pkt_xr = build_packet(16, [chunk_mem_xor_rle(0x6000, b"\x00" * 5 + b"\xFF")])
     assert pkt_xr == bytes.fromhex("c60110010b00600400830000ff"), pkt_xr.hex()
+
+    # Test ACK_REQ serialization
+    assert build_packet(17, [chunk_ack_req(0x42)]) == bytes.fromhex("c60111010c42")
 
     # Test C64U-HELLO discovery (older firmware with ephemeral local UDP port)
     rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

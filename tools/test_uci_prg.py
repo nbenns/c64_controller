@@ -20,6 +20,7 @@ from host.streamer import (
     build_packet,
     build_sid_registers,
     chunk_digi_pcm,
+    chunk_ack_req,
     chunk_flip,
     chunk_mem_nibble,
     chunk_mem_rle,
@@ -1008,6 +1009,17 @@ def main():
     assert io.border == 7, "trailing PING after MEM_XOR_RLE did not execute"
     assert bytes(cpu.mem[base : base + len(orig)]) == expected_xor, "MEM_XOR_RLE mismatch across page boundary"
     print("[uci-test] MEM_XOR_RLE (0x0B) O(1) zero-skip & in-place XOR: PASSED")
+
+    # Verify ACK_REQ (0x0C) echoes 2-byte [0xA6, token] via WRITE_SOCKET after READ_SOCKET finishes
+    sent_before = len(uci.sent_datagrams)
+    io.uci.incoming.append(build_packet(64, [chunk_ack_req(0x5A), chunk_ping(3)]))
+    for _ in range(200000):
+        cpu.step()
+        if len(uci.sent_datagrams) > sent_before and uci.state == 0:
+            break
+    assert uci.sent_datagrams[-1] == bytes([0xA6, 0x5A]), f"ACK reply mismatch: {uci.sent_datagrams[-1:]}"
+    assert io.border == 3
+    print("[uci-test] ACK_REQ (0x0C) flow-control reply [0xA6, token]: PASSED")
     print(f"[uci-test] Executed {cpu.cycles} 6502 cycles against spec-faithful UCI model. ALL PASSED!")
 
     # Older firmware without OPEN_UDP_LOCAL should fall back to OPEN_UDP ($03 $08)

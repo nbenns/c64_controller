@@ -47,6 +47,7 @@ from host.streamer import (
     SID_CLOCK_NTSC,
     SID_CLOCK_PAL,
     build_packet,
+    chunk_ack_req,
     chunk_digi_pcm,
     chunk_flip,
     chunk_mem_auto,
@@ -59,7 +60,7 @@ from host.streamer import (
     chunk_raster_list,
     chunk_sprite_list,
     pack_u8_to_digi4,
-    poll_hello,
+    poll_replies,
     rle_decode,
     rle_encode,
 )
@@ -1017,6 +1018,8 @@ def main() -> None:
                         help="Alternate even/odd scanlines in hires mode (~2x smaller deltas)")
     parser.add_argument("--pkt-delay-us", type=int, default=85,
                         help="Per-byte pacing delay in microseconds (default: 85; raise if artifacts appear)")
+    parser.add_argument("--no-ack", action="store_true",
+                        help="Disable ACK_REQ flow-control auto-pacing")
     parser.add_argument("--color", type=int, default=1, help="Tint color for quarter/hires (default: 1 white, 13 green)")
     parser.add_argument("--device", default="/dev/video0", help="V4L2 camera device (default: /dev/video0)")
     parser.add_argument("--fps", type=int, default=0, help="Target video fps (default: 10 quarter/color, 4 hires)")
@@ -1105,6 +1108,30 @@ def main() -> None:
         frame = 0
         audio_dt = aud_samples_per_pkt / sample_rate
 
+        # Probe ACK_REQ (0x0C) flow control once after init packets
+        ack_active = False
+        ack_tok = 0
+        ack_waiting: int | None = None
+        ack_deadline = 0.0
+        if not args.no_ack:
+            probe_tok = 1
+            sock.sendto(build_packet(seq, [chunk_ack_req(probe_tok)]), target)
+            seq = (seq + 1) & 0xFF
+            p_end = time.monotonic() + 0.18
+            while time.monotonic() < p_end:
+                peer, tok = poll_replies(sock, expected_host)
+                if peer is not None and peer[1] != target[1]:
+                    target = (target[0], peer[1])
+                if tok == probe_tok:
+                    ack_active = True
+                    ack_tok = 2
+                    break
+                time.sleep(0.004)
+            if ack_active:
+                print("[av] ACK flow control ACTIVE (zero-drop auto-pacing!)")
+            else:
+                print("[av] No ACK reply — using paced mode (--pkt-delay-us)")
+
         # Pre-buffer 2 audio packets (~200 ms) so playback starts smooth, and set CIA2 Timer A rate
         if not args.no_audio:
             for pre_i in range(2):
@@ -1124,11 +1151,15 @@ def main() -> None:
                 time.sleep(0.018)
 
         while args.duration <= 0 or (time.monotonic() - start_time) < args.duration:
-            peer = poll_hello(sock, expected_host)
+            peer, got_ack = poll_replies(sock, expected_host)
             if peer is not None and peer[1] != target[1]:
                 target = (target[0], peer[1])
+            if ack_waiting is not None and got_ack == ack_waiting:
+                ack_waiting = None
 
             now = time.monotonic()
+            if ack_waiting is not None and now >= ack_deadline:
+                ack_waiting = None  # rare dropped ACK -> recover immediately
             sent_something = False
 
             # Gather pending DIGI_PCM audio chunk (coalesced with video delta when possible!)
@@ -1150,9 +1181,9 @@ def main() -> None:
                 if next_audio_t < now - 0.15:
                     next_audio_t = now
 
-            # Gather video delta chunks (with hysteresis to suppress webcam noise)
+            # Gather video delta chunks (gated on ACK when active so C64 never drops frames)
             vid_chunks: list[bytes] = []
-            if now >= next_video_t:
+            if now >= next_video_t and ack_waiting is None:
                 raw_v = None
                 if args.test_pattern:
                     raw_v = generate_test_video(args.mode, frame)
@@ -1205,15 +1236,23 @@ def main() -> None:
 
             # Coalesce audio + video deltas into minimum UDP packets
             if aud_chunk is not None or vid_chunks:
+                if ack_active and vid_chunks:
+                    vid_chunks.append(chunk_ack_req(ack_tok))
+                    ack_waiting = ack_tok
+                    ack_deadline = now + 0.20
+                    ack_tok = (ack_tok + 1) & 0xFF
                 pkts, seq = pack_chunks_to_packets(vid_chunks, seq, leading_chunk=aud_chunk)
                 us_per_byte = args.pkt_delay_us * (1e-6)
-                for p in pkts:
+                for idx_p, p in enumerate(pkts):
                     sock.sendto(p, target)
                     if vid_chunks:
                         stat_vid_bytes += len(p)
-                    # Extra headroom for stateful MEM_XOR_RLE packets (0x0B)
-                    min_d = 0.015 if args.mode == "hires" else 0.010
-                    time.sleep(max(min_d, len(p) * us_per_byte))
+                    if not ack_active:
+                        min_d = 0.015 if args.mode == "hires" else 0.010
+                        time.sleep(max(min_d, len(p) * us_per_byte))
+                    elif idx_p + 1 < len(pkts):
+                        # Tiny spacing only between packets inside a multi-packet burst
+                        time.sleep(0.010)
                 sent_something = True
 
             if now - stat_t >= 1.5:

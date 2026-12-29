@@ -93,6 +93,9 @@ static int packet_end_offset(const uint8_t *buf, size_t max_len, size_t *out_off
             enc_len = (uint16_t)(buf[offset + 3] | ((uint16_t)buf[offset + 4] << 8));
             if (offset + 5 + enc_len > max_len) return -1;
             offset += 5 + enc_len;
+        } else if (cid == C64_CHUNK_ACK_REQ) {
+            if (offset + 2 > max_len) return -1;
+            offset += 2;
         } else {
             return -1; /* Unknown chunk */
         }
@@ -303,6 +306,17 @@ int c64_packet_add_mem_xor_rle(uint8_t *buf, size_t max_len, uint16_t addr, uint
     }
     buf[3] = (uint8_t)(buf[3] + 1);
     return (int)(offset + 5 + enc_len);
+}
+
+int c64_packet_add_ack_req(uint8_t *buf, size_t max_len, uint8_t token) {
+    size_t offset;
+    if (packet_end_offset(buf, max_len, &offset) != 0) return -1;
+    if (offset + 2 > max_len) return -1;
+
+    buf[offset] = C64_CHUNK_ACK_REQ;
+    buf[offset + 1] = token;
+    buf[3] = (uint8_t)(buf[3] + 1);
+    return (int)(offset + 2);
 }
 
 c64_streamer_t* c64_streamer_create(const char *host, uint16_t port) {

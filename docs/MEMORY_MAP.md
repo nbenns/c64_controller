@@ -2,7 +2,7 @@
 
 | Address Range | Size | Purpose |
 |---|---|---|
-| `$0002`–`$0033` | 50 B | Engine zero page (UCI, 16-bit packet cursor, RLE, burst, SID, FLIP, raster, sprite mux, digi NMI) |
+| `$0002`–`$0035` | 52 B | Engine zero page (UCI, 16-bit packet cursor, RLE, burst, SID, FLIP, raster, sprite mux, digi NMI, ACK) |
 | `$00F0`–`$00F9` | 7 B | Temp pointers for `MEM_WRITE`, ASCII copy (`$F0`–`$F4`), sprite ptr table (`$F8`–`$F9`); `$FB`–`$FE` free |
 | `$0400`–`$07E7` | 1 KB | Default Screen RAM (status UI) |
 | `$0801`–`$14FF` | ~3.2 KB | Unified `c64/engine.prg` (BASIC stub + UCI driver + main loop + unified IRQ/mux) |

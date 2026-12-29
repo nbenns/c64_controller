@@ -27,6 +27,7 @@ Each chunk begins with a 1-byte `chunk_id` followed by its payload:
 | `0x09` | `MEM_SPARSE` | `count: u8`, entries: `[addr_lo: u8, addr_hi: u8, val: u8] * count` | Write scattered single-byte updates directly to RAM / Color RAM (ideal for live video deltas) |
 | `0x0A` | `MEM_NIBBLE` | `addr: u16`, `pair_count: u8`, `data: u8[pair_count]` | Unpack 4-bit nibble pairs (`hi` then `lo`) to `pair_count * 2` bytes at `addr` (cuts `quarter`/`color` frames in half!) |
 | `0x0B` | `MEM_XOR_RLE` | `addr: u16`, `enc_len: u16`, `data: u8[enc_len]` | PackBits-style RLE XORed in place into RAM at `addr` (skips zero runs in O(1); massive `hires` delta speedup) |
+| `0x0C` | `ACK_REQ` | `token: u8` | After `READ_SOCKET` completes, echo 2-byte UDP reply `[0xA6, token]` via `WRITE_SOCKET` for zero-drop flow control |
 
 `SPRITE_LIST` `flags` bits: `bit 0 = X MSB ($D010)`, `bit 1 = multicolor ($D01C)`,
 `bit 2 = double-X ($D01D)`, `bit 3 = double-Y ($D017)`, `bit 4 = behind bg ($D01B)`.
