@@ -16,19 +16,27 @@ A raster-synchronized remote demo engine where a modern host (PC / Raspberry Pi)
 
 ## Prerequisites
 - **Hardware:** C64 + Ultimate II+ with Ethernet connected and **Command Interface** enabled (`F2 -> C64 and Cartridge Settings -> Command Interface`).
-- **C64 Toolchain:** [`llvm-mos`](https://llvm-mos.org/) (recommended) or `cc65` + optional VICE (`x64sc`) for emulation testing.
-- **Host Toolchain:** Standard C compiler (GCC, Clang, or MSVC) to build `libc64streamer`, plus Python 3.10+ (ctypes wrapper) or Scala 3 / Rust / C++ for high-level controllers.
+- **C64 Toolchain:** Zero external dependencies needed to build `c64/engine.prg` (`tools/assemble_prg.py` two-pass 6502 assembler in Python 3). Optional: VICE (`x64sc`) for autostart smoke testing; `llvm-mos` / `cc65` for the C skeleton in `c64/src/`.
+- **Host Toolchain:** Python 3.10+ for `host/streamer.py` and `host/demo.py` (plus optional standard C compiler GCC/Clang/MSVC to build `libc64streamer`).
 
 ## Hardware Testing (Ultimate II+)
 
 1. Assemble and verify: `python3 scripts/verify_vice.py`
 2. Upload to the Ultimate: `python3 scripts/deploy_c64.py --host <C64_IP>`
-3. On the C64: `LOAD "/Temp/engine.prg",8,1` then `RUN`. Row 2 shows `LOCAL`/`REMOTE`,
-   the bound port (`PORT=1900` on firmware 3.16+), and the socket handle.
-4. From the host (with the C64 already running):
+3. On the C64: `LOAD "/Temp/engine.prg",8,1` then `RUN`.
+   - Green border = socket ready (red = UCI not detected, purple = UCI command failed/timeout with diagnostics on rows 2/4/5/6).
+   - Row 2 shows `LOCAL`/`REMOTE`, the bound port (`PORT=1900` on firmware 3.16+), and the socket handle.
+   - Row 0, col 39 (`$0427`) cycles at 50/60 Hz as a vblank raster IRQ heartbeat.
+4. From the host (with the C64 already running; add `--ntsc` on NTSC machines for 60 fps and the 1,022,727 Hz SID clock):
    - `python3 host/streamer.py --host <C64_IP> --ping --token 3`
-   - `python3 host/streamer.py --host <C64_IP> --stream-audio`
+   - `python3 host/streamer.py --host <C64_IP> --ntsc --stream-audio`
    - `python3 host/streamer.py --host <C64_IP> --stream-text`
+   - `python3 host/streamer.py --host <C64_IP> --ntsc --stream-copper`
+   - `python3 host/demo.py --host <C64_IP> --ntsc` (combined demo: 3-voice filtered SID chiptune, waving copper bars, tear-free double-buffered scroller; `--duration 0` runs until Ctrl+C)
+5. Self-tests without hardware:
+   - `python3 host/streamer.py --test`
+   - `python3 host/demo.py --test`
+   - `python3 scripts/verify_vice.py` (includes loopback integration test, 6502 UCI model test, and VICE autostart smoke test)
 
 Firmware **3.16+** supports `OPEN_UDP_LOCAL` and a fixed local port 6400. On older firmware
 (e.g. 3.11) the PRG automatically falls back to `OPEN_UDP` and sends `C64U-HELLO` so the host

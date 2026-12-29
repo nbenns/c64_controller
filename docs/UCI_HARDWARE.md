@@ -70,6 +70,12 @@ header counts **payload bytes only**, excluding the header itself. On firmware 3
 `READ_SOCKET` blocks up to ~4 s (`SO_RCVTIMEO`); the UCI response timeout in `engine.prg` is
 ~7.6 s so this is tolerated. Firmware 3.16 answers empty reads immediately with `02,NO DATA`.
 
+## Firmware 3.15+ Details (`command_protocol.vhd`)
+
+- **ID register (`$DF1D`):** Returns `$C9` when idle and `$49` (bit 7 = `irq_n`) when a UCI IRQ is active. Detection masks `$7F` and compares against `$49`.
+- **Hardware `/IRQ`:** Asserted only when `state(1) = '1' AND cmd_irq_en = '1'`, where `cmd_irq_en` is latched from **bit 5** of `$DF1C` on `PUSH_CMD`. Because `engine.prg` writes `$01` (bit 5 = 0), UCI never asserts `/IRQ` and the raster IRQ handler never touches `$DF1C`.
+- **Status queue (`$DF1F`):** Always gate reads strictly on `STAT_AV` (`$DF1C` bit 6). Reading past the end of the status queue on 3.16 can surface stale buffer bytes.
+
 ## Verification
 
 `tools/test_uci_prg.py` executes `c64/engine.prg` on a minimal 6502 CPU against a

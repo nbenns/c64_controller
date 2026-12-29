@@ -1,16 +1,23 @@
-# C64 Memory Map Plan (Draft)
+# C64 Memory Map
 
 | Address Range | Size | Purpose |
 |---|---|---|
-| `$0002`–`$00FF` | ~254 B | Zero page (keep `$FB`–`$FE` free for IRQ temp pointers) |
-| `$0400`–`$07E7` | 1 KB | Default Screen RAM (debug / startup banner) |
-| `$0801`–`$3FFF` | ~14 KB | Program code (`.prg` load address `$0801`), UCI driver, IRQ dispatcher |
-| `$4000`–`$7FFF` | 16 KB | **VIC Bank 1 (Buffer A):** Screen A, Charset/Bitmap A, Sprites A |
-| `$8000`–`$BFFF` | 16 KB | **VIC Bank 2 (Buffer B):** Screen B, Charset/Bitmap B, Sprites B |
-| `$C000`–`$C0FF` | 256 B | **SID Audio Ring Buffer** (page-aligned for fast `INC` indexing) |
-| `$C100`–`$C1FF` | 256 B | **Raster Split Table (Back Buffer)** |
-| `$C200`–`$C2FF` | 256 B | **Raster Split Table (Front Buffer)** |
-| `$C300`–`$C4FF` | 512 B | **UDP Packet Receive Buffer** (matches MTU cap) |
+| `$0002`–`$001A` | 25 B | Engine zero page (UCI state, SID head/tail, FLIP staging, raster split state) |
+| `$00F0`–`$00F4` | 5 B | Temp pointers for `MEM_WRITE` and ASCII screen copy (`$FB`–`$FE` kept free) |
+| `$0400`–`$07E7` | 1 KB | Default Screen RAM (status UI; `$0427` = vblank IRQ heartbeat) |
+| `$0801`–`$118D` | ~2.4 KB | Unified `c64/engine.prg` (BASIC stub + UCI driver + main loop + IRQ handlers) |
+| `$1000`–`$1FFF` | 4 KB | VIC-II Bank 0 Character ROM shadow (always visible to VIC-II in Bank 0) |
+| `$3000`–`$33E7` | 1 KB | **Demo Screen Buffer A** (`$D018 = $C4`, used by `host/demo.py` with ROM charset) |
+| `$3400`–`$37E7` | 1 KB | **Demo Screen Buffer B** (`$D018 = $D4`, used by `host/demo.py` with ROM charset) |
+| `$4000`–`$7FFF` | 16 KB | **VIC Bank 1** (available for custom bitmaps/charsets/sprites) |
+| `$8000`–`$BFFF` | 16 KB | **VIC Bank 2** (available for custom bitmaps/charsets/sprites) |
+| `$C000`–`$C0FF` | 256 B | **SID Audio Ring Buffer** (page-aligned, 10×25 B lock-free SPSC slots) |
+| `$C100`–`$C1FF` | 256 B | **Raster Split Table (Back Buffer)** (`count:u8` + up to 80 `[line, reg_lo, val]`) |
+| `$C200`–`$C2FF` | 256 B | **Raster Split Table (Front Buffer)** (swapped from `$C100` on vblank) |
+| `$C300`–`$C4FF` | 512 B | **UDP Packet Receive Buffer** (current PRG requests max 250 B into `$C300`–`$C3FB`) |
+| `$C500`–`$C51F` | 32 B | **UCI Status String Buffer** (NUL-terminated ASCII, e.g. `00,OK`, `02,NO DATA`) |
+| `$C600`–`$C61F` | 32 B | **UCI Command Construction Buffer** |
 | `$D000`–`$DFFF` | 4 KB | I/O Space (VIC-II `$D000`, SID `$D400`, Color RAM `$D800`, CIA `$DC00/$DD00`, UCI `$DF1C–$DF1F`) |
+| `$FFFA`–`$FFFF` | 6 B | Direct NMI (`RTI`) and IRQ (`irq_vblank` / `irq_split`) vectors (`$01 = $35`) |
 
-> Note: When using VIC Bank 1/2, disable BASIC ROM (`$01 = $35` or `$36`) as needed.
+> Note: After opening the UDP socket, the engine disables CIA1/CIA2 IRQs (`$DC0D`/`$DD0D = $7F`) and writes `$01 = $35` to bank out BASIC and KERNAL ROMs while keeping I/O (`$D000`–`$DFFF`) mapped in.

@@ -18,8 +18,10 @@ Turn the Commodore 64 into a **cycle-exact, remote-controlled demoscene display 
 - TCP streaming for real-time frames (UDP only for frame data).
 
 ## Milestones
-1. **UCI Handshake & Ping:** Detect `$DF1D == $C9`, open UDP socket, receive a packet, flash border color `$D020`.
-2. **Audio Streaming:** Implement 256-byte SID ring buffer + 50/60 Hz raster IRQ popping 25 bytes to `$D400`–`$D418`.
-3. **Double Buffering & `MEM_WRITE`:** Parse `MEM_WRITE` and `FLIP` chunks to update the back buffer and flip atomically on vblank.
-4. **Raster Splits (`RASTER_LIST`):** Drive mid-screen `$D020`/`$D021`/`$D016` changes from host-sent tables.
-5. **Host Live-Coding / Demo Controller:** Build effects generator (plasma, copper bars, scroller, SID playback) in Python or Scala 3.
+All v1 milestones are complete and verified on real **NTSC C64 + Ultimate II+ (firmware 3.16)** hardware:
+
+1. **UCI Handshake & Ping (Done):** Detect `$DF1D` (`$C9`, or `$49` when UCI IRQ active), open UDP socket (`$03 $0A` on 3.16+, `$03 $08` + `C64U-HELLO` fallback on older firmware), receive `PING`, update border color `$D020`.
+2. **Audio Streaming (Done):** Lock-free 256-byte SID ring buffer at `$C000` (10×25 B slots, overflow drop) + line-250 vblank raster IRQ popping 25 bytes to `$D400`–`$D418` via an unrolled loop.
+3. **Double Buffering & `MEM_WRITE` (Done):** Parse `MEM_WRITE` and stage `FLIP` for atomic vblank updates (`$DD00` upper IEC bits preserved, `$D011` `RST8` masked).
+4. **Raster Splits (`RASTER_LIST`) (Done):** Double-buffered `$C100`/`$C200` split tables swapped on vblank, dispatched by `irq_split` with same-line coalescing and VIC-II clamping (`reg_lo < $2F`).
+5. **Host Demo Controller (Done):** Standalone `host/demo.py` streaming a 3-voice filtered SID chiptune, waving copper bars, and a tear-free `$3000`/`$3400` double-buffered `$D016` scroller at 60 fps (`--ntsc`) or 50 fps (PAL).
