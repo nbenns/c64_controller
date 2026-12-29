@@ -396,6 +396,86 @@ def chunk_flip(vic_bank: int, d018: int, d016: int = 0x08, d011: int = 0x1B) -> 
     return struct.pack("<BBBBB", CHUNK_FLIP, vic_bank & 0x03, d018 & 0xFF, d016 & 0xFF, d011 & 0xFF)
 
 
+COPPER_BAR_PALETTES = [
+    (6, 14, 3, 1, 3, 14, 6),     # blue -> cyan -> white
+    (2, 10, 7, 1, 7, 10, 2),     # red -> light red -> yellow -> white
+    (11, 5, 13, 1, 13, 5, 11),   # dark grey -> green -> light green -> white
+    (9, 8, 7, 1, 7, 8, 9),       # brown -> orange -> yellow -> white
+    (4, 10, 15, 1, 15, 10, 4),   # purple -> light red -> light grey -> white
+    (6, 12, 3, 1, 3, 12, 6),     # blue -> grey -> cyan -> white
+    (2, 4, 10, 1, 10, 4, 2),     # red -> purple -> pink -> white
+    (11, 12, 15, 1, 15, 12, 11), # chrome grey -> white
+]
+COPPER_MAX_BARS = 8
+
+
+def build_copper_bars(bar_count: int, frame: int) -> list[tuple[int, int, int]]:
+    """Build sorted, coalesced RASTER_LIST entries for `bar_count` (1..8) waving copper bars.
+
+    Each bar uses its own distinct C64 color gradient. When bars overlap, later bars
+    weave cleanly in front while emitting only color-transition lines (always <= 80 entries).
+    """
+    import math
+
+    if not 1 <= bar_count <= COPPER_MAX_BARS:
+        raise ValueError(f"copper bar count must be between 1 and {COPPER_MAX_BARS}, got {bar_count}")
+
+    # Single classic symmetric bar (exact original look)
+    if bar_count == 1:
+        bar_colors = [6, 14, 3, 1, 3, 14, 6, 0]
+        base_line = int(125 + 45 * math.sin(frame * 0.08))
+        entries: list[tuple[int, int, int]] = []
+        for i, col in enumerate(bar_colors):
+            line = base_line + i * 4
+            entries.append((line, 0x20, col))
+            entries.append((line, 0x21, col))
+        restore_line = base_line + len(bar_colors) * 4
+        entries.append((restore_line, 0x20, 0x05))
+        entries.append((restore_line, 0x21, 0x00))
+        return entries
+
+    # Multiple distinct colored bars weaving in phase across lines 96..240
+    # Use a tighter 3-color gradient when >= 5 bars so total splits stay well under 80
+    step = 4 if bar_count <= 4 else 3
+    line_color: dict[int, int] = {}
+    for b in range(bar_count):
+        full_pal = COPPER_BAR_PALETTES[b % len(COPPER_BAR_PALETTES)]
+        pal = full_pal if bar_count <= 4 else (full_pal[0], full_pal[2], full_pal[3], full_pal[2], full_pal[0])
+        phase = frame * (0.065 + b * 0.008) + b * (2.0 * math.pi / bar_count)
+        center = int(162 + 48 * math.sin(phase))
+        top = center - (len(pal) * step) // 2
+        for i, col in enumerate(pal):
+            for dy in range(step):
+                ln = top + i * step + dy
+                if 96 <= ln < 245:
+                    line_color[ln] = col
+
+    entries = []
+    prev_col = -1
+    prev_ln = -1
+    for ln in sorted(line_color):
+        if prev_ln >= 0 and ln > prev_ln + 1:
+            # Close gap between separated bars back to green border / black bg
+            entries.append((prev_ln + 1, 0x20, 0x05))
+            entries.append((prev_ln + 1, 0x21, 0x00))
+            prev_col = -1
+        col = line_color[ln]
+        if col != prev_col:
+            entries.append((ln, 0x20, col))
+            entries.append((ln, 0x21, col))
+            prev_col = col
+        prev_ln = ln
+    # Restore green border / black bg right below lowest active bar
+    restore_line = min(248, prev_ln + 1)
+    entries.append((restore_line, 0x20, 0x05))
+    entries.append((restore_line, 0x21, 0x00))
+
+    # Safety clamp to protocol max (80 entries = 40 line transitions)
+    if len(entries) > 80:
+        entries = entries[:78] + [(min(248, entries[77][0] + 1), 0x20, 0x05), (min(248, entries[77][0] + 1), 0x21, 0x00)]
+    return entries
+
+
 def chunk_raster_list(entries: list[tuple[int, int, int]]) -> bytes:
     """Build CHUNK_RASTER_LIST payload (chunk_id=0x03, count:u8, [line, reg, val]*count)."""
     if len(entries) > 80:
@@ -669,6 +749,16 @@ def run_unit_tests() -> None:
     # Test REU_PLAY serialization
     assert build_packet(18, [chunk_reu_play(2)]) == bytes.fromhex("c60112010d02")
 
+    # Test multi-bar copper bar generator
+    for n_bars in (1, 3, 5, 8):
+        for fr in (0, 15, 42):
+            c_entries = build_copper_bars(n_bars, fr)
+            assert 2 <= len(c_entries) <= 80, f"bars={n_bars} frame={fr} len={len(c_entries)}"
+            prev = 0
+            for ln, reg, val in c_entries:
+                assert 92 < ln < 250 and ln >= prev and reg in (0x20, 0x21) and 0 <= val <= 15
+                prev = ln
+
     # Test C64U-HELLO discovery (older firmware with ephemeral local UDP port)
     rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -717,6 +807,8 @@ def main() -> None:
     parser.add_argument("--stream-audio", action="store_true", help="Stream real-time SID audio frames")
     parser.add_argument("--stream-text", action="store_true", help="Stream double-buffered text frames")
     parser.add_argument("--stream-copper", action="store_true", help="Stream animated RASTER_LIST copper bars")
+    parser.add_argument("--copper-bars", type=int, default=1,
+                        help="Number of distinct colored copper bars for --stream-copper (1..8, default 1)")
     parser.add_argument("--stream-sprites", action="store_true", help="Stream standalone multiplexed SPRITE_LIST test")
     parser.add_argument("--sprite-count", type=int, default=16,
                         help="Number of sprites for --stream-sprites (1..48, default 16)")
@@ -824,28 +916,21 @@ def main() -> None:
         return
 
     if args.stream_copper:
-        import math
-        print(f"[streamer] Streaming animated RASTER_LIST copper bars to {target[0]}:{target[1]} ({frame_hz} fps {region})...")
-        # Classic symmetric copper gradient (dark -> bright -> dark)
-        bar_colors = [6, 14, 3, 1, 3, 14, 6, 0]
+        if not 1 <= args.copper_bars <= COPPER_MAX_BARS:
+            print(f"[streamer] ERROR: --copper-bars must be between 1 and {COPPER_MAX_BARS} (got {args.copper_bars})",
+                  file=sys.stderr)
+            sys.exit(2)
+        print(f"[streamer] Streaming {args.copper_bars} RASTER_LIST copper bar(s) to "
+              f"{target[0]}:{target[1]} ({frame_hz} fps {region})...")
         seq = 0
         try:
             for frame in range(frame_hz * 10):  # ~10 seconds
                 learn_hello()
-                base_line = int(125 + 45 * math.sin(frame * 0.08))
-                entries = []
-                for i, col in enumerate(bar_colors):
-                    line = base_line + i * 4
-                    entries.append((line, 0x20, col))  # $D020 border
-                    entries.append((line, 0x21, col))  # $D021 background (same-line coalesced!)
-                # Restore default idle border (green) & bg0 (black) below the bar
-                restore_line = base_line + len(bar_colors) * 4
-                entries.append((restore_line, 0x20, 0x05))
-                entries.append((restore_line, 0x21, 0x00))
-
+                entries = build_copper_bars(args.copper_bars, frame)
                 pkt = build_packet(seq, [chunk_raster_list(entries)])
                 if args.dry_run:
-                    print(f"[dry-run] frame={frame} line={base_line} splits={len(entries)} len={len(pkt)}")
+                    if frame < 5:
+                        print(f"[dry-run] frame={frame} bars={args.copper_bars} splits={len(entries)} len={len(pkt)}")
                 else:
                     sock.sendto(pkt, target)
                 seq = (seq + 1) & 0xFF
