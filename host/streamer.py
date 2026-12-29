@@ -75,6 +75,8 @@ def _configure_c64_lib(lib: ctypes.CDLL) -> None:
     lib.c64_packet_add_mem_xor_rle.restype = ctypes.c_int
     lib.c64_packet_add_ack_req.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint8]
     lib.c64_packet_add_ack_req.restype = ctypes.c_int
+    lib.c64_packet_add_reu_play.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint8]
+    lib.c64_packet_add_reu_play.restype = ctypes.c_int
 
 
 LIB_PATH = os.path.join(os.path.dirname(__file__), "c", "libc64streamer.so")
@@ -110,6 +112,7 @@ CHUNK_MEM_SPARSE = 0x09
 CHUNK_MEM_NIBBLE = 0x0A
 CHUNK_MEM_XOR_RLE = 0x0B
 CHUNK_ACK_REQ = 0x0C
+CHUNK_REU_PLAY = 0x0D
 
 DIGI_RATE_NTSC = 1022727 // 286   # 3576 Hz (CIA2 Timer A reload $011E)
 DIGI_RATE_PAL = 985248 // 286     # 3445 Hz (CIA2 Timer A reload $011E)
@@ -207,6 +210,8 @@ def build_packet(seq: int, chunks: list[bytes]) -> bytes:
             n = c64_lib.c64_packet_add_mem_xor_rle(buf, len(buf), addr, enc_len, chunk[5:] if enc_len else None)
         elif cid == CHUNK_ACK_REQ and len(chunk) == 2:
             n = c64_lib.c64_packet_add_ack_req(buf, len(buf), chunk[1])
+        elif cid == CHUNK_REU_PLAY and len(chunk) == 2:
+            n = c64_lib.c64_packet_add_reu_play(buf, len(buf), chunk[1])
         else:
             raise ValueError(f"Unsupported chunk id=0x{cid:02X} len={len(chunk)}")
         if n < 0:
@@ -341,6 +346,11 @@ def chunk_mem_xor_rle(addr: int, delta_or_encoded: bytes, pre_encoded: bool = Fa
 def chunk_ack_req(token: int) -> bytes:
     """Build CHUNK_ACK_REQ payload (chunk_id=0x0C, token:u8)."""
     return struct.pack("<BB", CHUNK_ACK_REQ, token & 0xFF)
+
+
+def chunk_reu_play(cmd: int) -> bytes:
+    """Build CHUNK_REU_PLAY payload (chunk_id=0x0D, cmd:u8 — 0=stop, 1=play, 2=loop)."""
+    return struct.pack("<BB", CHUNK_REU_PLAY, cmd & 0xFF)
 
 
 def poll_replies(sock: socket.socket, expected_host: str | None = None) -> tuple[tuple[str, int] | None, int | None]:
@@ -655,6 +665,9 @@ def run_unit_tests() -> None:
 
     # Test ACK_REQ serialization
     assert build_packet(17, [chunk_ack_req(0x42)]) == bytes.fromhex("c60111010c42")
+
+    # Test REU_PLAY serialization
+    assert build_packet(18, [chunk_reu_play(2)]) == bytes.fromhex("c60112010d02")
 
     # Test C64U-HELLO discovery (older firmware with ephemeral local UDP port)
     rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

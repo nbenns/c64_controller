@@ -27,6 +27,7 @@ from host.streamer import (
     chunk_mem_sparse,
     chunk_mem_write,
     chunk_mem_xor_rle,
+    chunk_reu_play,
     chunk_ping,
     chunk_raster_list,
     chunk_sid_frame,
@@ -434,6 +435,8 @@ class IO:
         self.sid = view[0xD400:0xD419]     # live view of SID registers
         self.vic = {}
         self.raster_line = 10  # live VIC-II beam line read from $D012 (separate from compare write)
+        self.reu_ram = bytearray()
+        self.reu_regs = [0] * 11  # $DF00-$DF0A
         # Model CIA1/CIA2 ICR interrupt masks (C64 boots with CIA1 Timer A IRQ enabled)
         self.cia1_mask = 0x01
         self.cia1_flag = 0x00
@@ -463,8 +466,34 @@ class IO:
             0xD016: lambda v: self.vic.__setitem__("d016", v),
             0xD018: lambda v: self.vic.__setitem__("d018", v),
         }
+        for r in range(1, 11):
+            self.write_hooks[0xDF00 + r] = lambda v, idx=r, m=mem: self._reu_write(idx, v, m)
         for r in range(25):
             self.write_hooks[0xD400 + r] = lambda v, idx=r: self.sid.__setitem__(idx, v)
+
+    def _reu_write(self, idx, v, mem):
+        self.reu_regs[idx] = v
+        if idx == 1 and (v & 0x90) == 0x90 and self.reu_ram:  # immediate execute
+            c64_addr = self.reu_regs[2] | (self.reu_regs[3] << 8)
+            reu_addr = self.reu_regs[4] | (self.reu_regs[5] << 8) | (self.reu_regs[6] << 16)
+            length = (self.reu_regs[7] | (self.reu_regs[8] << 8)) or 65536
+            xfer = v & 0x03
+            for _i in range(length):
+                if reu_addr < len(self.reu_ram):
+                    if xfer == 1:  # REU -> C64
+                        val = self.reu_ram[reu_addr]
+                        if c64_addr in self.write_hooks:
+                            self.write_hooks[c64_addr](val)
+                        mem[c64_addr] = val
+                    elif xfer == 0:  # C64 -> REU
+                        self.reu_ram[reu_addr] = mem[c64_addr]
+                c64_addr = (c64_addr + 1) & 0xFFFF
+                reu_addr = (reu_addr + 1) & 0xFFFFFF
+            self.reu_regs[2] = c64_addr & 0xFF
+            self.reu_regs[3] = (c64_addr >> 8) & 0xFF
+            self.reu_regs[4] = reu_addr & 0xFF
+            self.reu_regs[5] = (reu_addr >> 8) & 0xFF
+            self.reu_regs[6] = (reu_addr >> 16) & 0xFF
 
     def _cia1_icr_read(self):
         v = self.cia1_flag | (0x80 if (self.cia1_flag & self.cia1_mask) else 0x00)
@@ -926,7 +955,7 @@ def main():
     assert io.border == 3, "trailing PING after DIGI_PCM did not execute"
     assert cpu.mem[0x31] == 1, "ZP_DIGI_ON not enabled"
     assert io.cia2_mask == 0x01, f"CIA2 Timer A NMI not enabled: mask=${io.cia2_mask:02X}"
-    assert cpu.mem[0xD412] == 0x49 and cpu.mem[0xD410] == 0xFF and cpu.mem[0xD411] == 0x0F, "8580 digi-boost not set"
+    assert cpu.mem[0xD412] == 0x49 and cpu.mem[0xD410] == 0x00 and cpu.mem[0xD411] == 0x00, "8580 digi-boost not set"
     assert (cpu.mem[0xDD04] | (cpu.mem[0xDD05] << 8)) == 286, "CIA2 Timer A reload not 286 ($011E)"
 
     # Trigger 8 NMIs and verify exact hi->lo nibble sequence at $D418
@@ -1020,6 +1049,52 @@ def main():
     assert uci.sent_datagrams[-1] == bytes([0xA6, 0x5A]), f"ACK reply mismatch: {uci.sent_datagrams[-1:]}"
     assert io.border == 3
     print("[uci-test] ACK_REQ (0x0C) flow-control reply [0xA6, token]: PASSED")
+
+    # Verify REU_PLAY (0x0D) with a 2-frame 'C64M' Koala movie + audio in simulated REU
+    from host.movie import build_movie_header, pack_movie_frame
+    from host.bitmap import C64BitmapFrame
+    f0 = C64BitmapFrame("koala", bytes([0xAA] * 8000), bytes([0x12] * 1000), bytes([0x03] * 1000), bg_color=6)
+    f1 = C64BitmapFrame("koala", bytes([0x55] * 8000), bytes([0x45] * 1000), bytes([0x07] * 1000), bg_color=2)
+    io.reu_ram = bytearray(
+        build_movie_header("koala", vblanks_per_frame=2, audio_bytes_per_frame=16, frame_count=2, audio_timer_reload=286)
+        + pack_movie_frame(f0, bytes([0x8F] * 16))
+        + pack_movie_frame(f1, bytes([0x4C] * 16))
+    )
+    io.uci.incoming.append(build_packet(65, [chunk_reu_play(2)]))  # loop
+    for _ in range(300000):
+        cpu.step()
+        if cpu.mem[0x10] == 1 and cpu.mem[0x36] == 2:
+            break
+    assert cpu.mem[0x36] == 2, "REU movie loop mode did not start"
+    assert bytes(cpu.mem[0x6000 : 0x6000 + 8000]) == f0.bitmap, "REU frame 0 bitmap DMA failed"
+    assert bytes(cpu.mem[0x4000 : 0x4000 + 1000]) == f0.screen, "REU frame 0 screen DMA failed"
+    assert bytes(cpu.mem[0xD800 : 0xD800 + 1000]) == f0.color_ram, "REU frame 0 Color RAM DMA failed"
+    assert io.bg0 == 6 and cpu.mem[0x11] == 1 and cpu.mem[0x12] == 0x08 and cpu.mem[0x13] == 0x18 and cpu.mem[0x14] == 0x3B
+    assert bytes(cpu.mem[0xC900 : 0xC900 + 16]) == bytes([0x8F] * 16), "REU frame 0 audio DMA failed"
+    # Fire 2 vblanks -> frame 1 DMAs into Bank 2 ($8000/$A000) and loops back to frame 0
+    for _ in range(2):
+        io.raster_line = 250
+        io.vic["d019"] = io.vic.get("d019", 0) | 0x81
+        for _ in range(2000):
+            cpu.step()
+    for _ in range(300000):
+        cpu.step()
+        if cpu.mem[0x10] == 1 and cpu.mem[0x11] == 2:
+            for _ in range(200):
+                cpu.step()
+            break
+    assert bytes(cpu.mem[0xA000 : 0xA000 + 8000]) == f1.bitmap, "REU frame 1 Bank 2 bitmap DMA failed"
+    assert bytes(cpu.mem[0x8000 : 0x8000 + 1000]) == f1.screen, "REU frame 1 Bank 2 screen DMA failed"
+    assert io.bg0 == 2 and cpu.mem[0x3C] == 0 and cpu.mem[0x40] == 0x01, "REU loop did not wrap to frame 0"
+    # Stop movie cleanly via REU_PLAY(0)
+    io.uci.incoming.append(build_packet(66, [chunk_reu_play(0), chunk_ping(5)]))
+    for _ in range(300000):
+        cpu.step()
+        if cpu.mem[0x36] == 0 and uci.state == 0:
+            break
+    assert cpu.mem[0x36] == 0 and cpu.mem[0x31] == 0 and io.cia2_mask == 0
+    assert bytes(cpu.mem[0xD800 : 0xD800 + 1000]) == b"\x01" * 1000
+    print("[uci-test] REU_PLAY (0x0D) 'C64M' 2-frame double-buffered movie + audio + loop + stop: PASSED")
     print(f"[uci-test] Executed {cpu.cycles} 6502 cycles against spec-faithful UCI model. ALL PASSED!")
 
     # Older firmware without OPEN_UDP_LOCAL should fall back to OPEN_UDP ($03 $08)

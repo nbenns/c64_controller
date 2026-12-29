@@ -141,6 +141,10 @@ int main(void) {
     len = c64_packet_add_ack_req(buf, sizeof(buf), 0x42);
     assert(len == 6 && buf[3] == 1 && buf[4] == C64_CHUNK_ACK_REQ && buf[5] == 0x42);
 
+    printf("[C Test] Testing c64_packet_add_reu_play...\n");
+    len = c64_packet_add_reu_play(buf, sizeof(buf), 2);
+    assert(len == 8 && buf[3] == 2 && buf[6] == C64_CHUNK_REU_PLAY && buf[7] == 2);
+
     printf("[C Test] All host C library serialization tests passed!\n");
     return 0;
 }

@@ -96,6 +96,9 @@ static int packet_end_offset(const uint8_t *buf, size_t max_len, size_t *out_off
         } else if (cid == C64_CHUNK_ACK_REQ) {
             if (offset + 2 > max_len) return -1;
             offset += 2;
+        } else if (cid == C64_CHUNK_REU_PLAY) {
+            if (offset + 2 > max_len) return -1;
+            offset += 2;
         } else {
             return -1; /* Unknown chunk */
         }
@@ -315,6 +318,17 @@ int c64_packet_add_ack_req(uint8_t *buf, size_t max_len, uint8_t token) {
 
     buf[offset] = C64_CHUNK_ACK_REQ;
     buf[offset + 1] = token;
+    buf[3] = (uint8_t)(buf[3] + 1);
+    return (int)(offset + 2);
+}
+
+int c64_packet_add_reu_play(uint8_t *buf, size_t max_len, uint8_t cmd) {
+    size_t offset;
+    if (packet_end_offset(buf, max_len, &offset) != 0) return -1;
+    if (offset + 2 > max_len) return -1;
+
+    buf[offset] = C64_CHUNK_REU_PLAY;
+    buf[offset + 1] = cmd;
     buf[3] = (uint8_t)(buf[3] + 1);
     return (int)(offset + 2);
 }

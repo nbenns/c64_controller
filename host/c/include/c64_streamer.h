@@ -25,6 +25,7 @@ extern "C" {
 #define C64_CHUNK_MEM_NIBBLE  0x0A
 #define C64_CHUNK_MEM_XOR_RLE 0x0B
 #define C64_CHUNK_ACK_REQ     0x0C
+#define C64_CHUNK_REU_PLAY    0x0D
 
 /* Struct for Sparse Single-Byte Memory Write (live delta updates) */
 typedef struct {
@@ -72,6 +73,7 @@ int c64_packet_add_mem_sparse(uint8_t *buf, size_t max_len, uint8_t count, const
 int c64_packet_add_mem_nibble(uint8_t *buf, size_t max_len, uint16_t addr, uint8_t pair_count, const uint8_t *pairs);
 int c64_packet_add_mem_xor_rle(uint8_t *buf, size_t max_len, uint16_t addr, uint16_t enc_len, const uint8_t *data);
 int c64_packet_add_ack_req(uint8_t *buf, size_t max_len, uint8_t token);
+int c64_packet_add_reu_play(uint8_t *buf, size_t max_len, uint8_t cmd);
 
 /* Transport API */
 c64_streamer_t* c64_streamer_create(const char *host, uint16_t port);
