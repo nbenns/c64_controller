@@ -93,10 +93,15 @@ def to_c64_screen_codes(text: str) -> bytes:
     return bytes(res)
 
 
-def build_sid_registers(freq_hz: float, gate: bool = True, pulse_width: int = 0x0800) -> bytes:
+SID_CLOCK_PAL = 985248.0
+SID_CLOCK_NTSC = 1022727.0
+
+
+def build_sid_registers(freq_hz: float, gate: bool = True, pulse_width: int = 0x0800, ntsc: bool = False) -> bytes:
     """Generate 25 SID register bytes for Voice 1 pulse wave note."""
     regs = bytearray(25)
-    sid_freq = int((freq_hz * 16777216.0) / 985248.0) & 0xFFFF
+    clock_hz = SID_CLOCK_NTSC if ntsc else SID_CLOCK_PAL
+    sid_freq = int((freq_hz * 16777216.0) / clock_hz) & 0xFFFF
     
     # Voice 1 Freq
     regs[0] = sid_freq & 0xFF
@@ -128,12 +133,18 @@ def run_unit_tests() -> None:
     expected_ping = bytes.fromhex("c60101010542")
     assert pkt_ping == expected_ping, f"Expected {expected_ping.hex()}, got {pkt_ping.hex()}"
     
-    # Test SID FRAME
+    # Test SID FRAME (PAL default and NTSC clock)
     sid_regs = build_sid_registers(440.0, gate=True)
     pkt_sid = build_packet(2, [chunk_sid_frame(sid_regs)])
     assert len(pkt_sid) == 4 + 1 + 25
     assert pkt_sid[0] == 0xC6 and pkt_sid[1] == 0x01 and pkt_sid[3] == 0x01
     assert pkt_sid[4] == CHUNK_SID_FRAME
+    sid_freq_pal = struct.unpack("<H", sid_regs[0:2])[0]
+    sid_regs_ntsc = build_sid_registers(440.0, gate=True, ntsc=True)
+    sid_freq_ntsc = struct.unpack("<H", sid_regs_ntsc[0:2])[0]
+    assert sid_freq_pal == int((440.0 * 16777216.0) / SID_CLOCK_PAL)
+    assert sid_freq_ntsc == int((440.0 * 16777216.0) / SID_CLOCK_NTSC)
+    assert sid_freq_ntsc < sid_freq_pal, "NTSC SID frequency value must be lower than PAL for same pitch"
 
     # Test MEM_WRITE
     mem_payload = to_c64_screen_codes("C64 ENGINE DOUBLE BUFFER TEST")
@@ -207,6 +218,8 @@ def main() -> None:
     parser.add_argument("--stream-text", action="store_true", help="Stream double-buffered text frames")
     parser.add_argument("--stream-copper", action="store_true", help="Stream animated RASTER_LIST copper bars")
     parser.add_argument("--token", type=int, default=0x05, help="PING token value for border color")
+    parser.add_argument("--ntsc", action="store_true",
+                        help="Use NTSC timing (60 fps, 1,022,727 Hz SID clock); default is PAL (50 fps)")
     parser.add_argument("--wait-hello", action="store_true",
                         help="Wait up to 10s for C64U-HELLO (firmware < 3.16 ephemeral local port)")
     parser.add_argument("--dry-run", action="store_true", help="Print packet hex instead of sending")
@@ -257,14 +270,18 @@ def main() -> None:
             learn_hello()
             time.sleep(min(0.02, remaining))
 
+    frame_hz = 60 if args.ntsc else 50
+    frame_dt = 1.0 / frame_hz
+    region = "NTSC" if args.ntsc else "PAL"
+
     if args.stream_copper:
         import math
-        print(f"[streamer] Streaming animated RASTER_LIST copper bars to {target[0]}:{target[1]} (50 fps)...")
+        print(f"[streamer] Streaming animated RASTER_LIST copper bars to {target[0]}:{target[1]} ({frame_hz} fps {region})...")
         # Classic symmetric copper gradient (dark -> bright -> dark)
         bar_colors = [6, 14, 3, 1, 3, 14, 6, 0]
         seq = 0
         try:
-            for frame in range(500):  # ~10 seconds
+            for frame in range(frame_hz * 10):  # ~10 seconds
                 learn_hello()
                 base_line = int(125 + 45 * math.sin(frame * 0.08))
                 entries = []
@@ -283,7 +300,7 @@ def main() -> None:
                 else:
                     sock.sendto(pkt, target)
                 seq = (seq + 1) & 0xFF
-                sleep_polling(0.02)
+                sleep_polling(frame_dt)
         except KeyboardInterrupt:
             print("[streamer] Copper bar streaming stopped.")
         finally:
@@ -323,19 +340,19 @@ def main() -> None:
         return
 
     if args.stream_audio:
-        print(f"[streamer] Streaming SID audio frames to {target[0]}:{target[1]} (50 fps PAL sync)...")
+        print(f"[streamer] Streaming SID audio frames to {target[0]}:{target[1]} ({frame_hz} fps {region} sync)...")
         notes = [261.63, 329.63, 392.00, 523.25]  # C-4, E-4, G-4, C-5 arpeggio
         seq = 0
         note_idx = 0
         try:
-            for frame in range(600):  # ~12 seconds, covers older firmware's HELLO delay
+            for frame in range(frame_hz * 12):  # ~12 seconds, covers older firmware's HELLO delay
                 learn_hello()
                 if frame % 12 == 0:
                     note_idx = (note_idx + 1) % len(notes)
 
                 freq = notes[note_idx]
                 gate = (frame % 12) < 9
-                sid_bytes = build_sid_registers(freq, gate=gate)
+                sid_bytes = build_sid_registers(freq, gate=gate, ntsc=args.ntsc)
 
                 pkt = build_packet(seq, [chunk_sid_frame(sid_bytes), chunk_ping(frame & 0x0F)])
                 if args.dry_run:
@@ -344,7 +361,7 @@ def main() -> None:
                     sock.sendto(pkt, target)
 
                 seq = (seq + 1) & 0xFF
-                sleep_polling(0.02)  # ~50 Hz frame interval
+                sleep_polling(frame_dt)
         except KeyboardInterrupt:
             print("[streamer] Audio streaming stopped.")
         return
