@@ -5,7 +5,7 @@
 | `$0002`–`$0065` | 100 B | Engine zero page (UCI, packet cursor, RLE, burst, SID, FLIP, raster, sprite mux, digi NMI, ACK, REU movie, `INPUT_SUB`/`INPUT_STATE`, `EXIT`) |
 | `$00F0`–`$00F9` | 7 B | Temp pointers for `MEM_WRITE`, ASCII copy (`$F0`–`$F4`), sprite ptr table (`$F8`–`$F9`); `$FB`–`$FE` free |
 | `$0400`–`$07E7` | 1 KB | Default Screen RAM (status UI) |
-| `$0801`–`$1E47` | ~5.7 KB | Unified `c64/engine.prg` (must stay `< $3000`; enforced by `scripts/verify_vice.py`) |
+| `$0801`–`$21D6` | ~6.5 KB | Unified `c64/engine.prg` (must stay `< $3000`; enforced by `scripts/verify_vice.py`) |
 | `$1000`–`$1FFF` | 4 KB | VIC-II Bank 0 Character ROM shadow (always visible to VIC-II in Bank 0) |
 | `$3000`–`$33E7` | 1 KB | **Demo Screen Buffer A** (`$D018 = $C4`, used by `host/python/demo.py` / `c64-demo` with ROM charset) |
 | `$3400`–`$37E7` | 1 KB | **Demo Screen Buffer B** (`$D018 = $D4`, used by `host/python/demo.py` / `c64-demo` with ROM charset) |

@@ -661,9 +661,9 @@ screen_template:
         ; "NET IDENT: "
         .byte $0E, $05, $14, $20, $09, $04, $05, $0E, $14, $3A, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20
         .byte $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20
-        ; "UDP MODE : "
+        ; "UDP MODE : " + "H:" label before socket handle hex ($0472)
         .byte $15, $04, $10, $20, $0D, $0F, $04, $05, $20, $3A, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20
-        .byte $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20
+        .byte $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $08, $3A, $20, $20, $20, $20, $20, $20
         ; "PKT RX: 00   LAST CHUNK: NONE"
         .byte $10, $0B, $14, $20, $12, $18, $3A, $20, $30, $30, $20, $20, $20, $0C, $01, $13, $14, $20, $03, $08
         .byte $15, $0E, $0B, $3A, $20, $0E, $0F, $0E, $05, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20, $20
@@ -681,6 +681,16 @@ txt_timeout:    .byte "UCI TIMEOUT", 0
 txt_cmd_failed: .byte "UCI COMMAND FAILED", 0
 txt_enable_uci: .byte "ENABLE UCI IN F2 MENU", 0
 msg_no_uci:     .byte "UCI NOT DETECTED", 0
+
+ui_row9:        .byte "WAITING FOR HOST STREAM (UDP PORT 6400)", 0
+ui_row11:       .byte "ENGINE CAPABILITIES:", 0
+ui_row12:       .byte " * SID + 4-BIT DIGI PCM AUDIO", 0
+ui_row13:       .byte " * DOUBLE-BUFFERED HIRES / KOALA", 0
+ui_row14:       .byte " * RASTER SPLITS + 48 SPRITES", 0
+ui_row15:       .byte " * REU MOVIES + JOY/KEY INPUT", 0
+ui_row20:       .byte "BORDER: GRN=OK  RED=NO UCI  PUR=ERROR", 0
+ui_row22:       .byte "EXIT: HOLD  C= + RUN/STOP  TO RESET", 0
+ui_row24:       .byte "DOCS: README.MD  (PROTO V1 / 01-0F)", 0
 
 bit_mask_tbl:   .byte $01, $02, $04, $08, $10, $20, $40, $80
 inv_mask_tbl:   .byte $FE, $FD, $FB, $F7, $EF, $DF, $BF, $7F
