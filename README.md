@@ -284,6 +284,7 @@ python3 -m host.python.horror --test
 python3 -m host.python.haunted_basic --test
 python3 -m host.python.cyberpunk --test
 python3 -m host.python.game --test
+python3 -m host.python.sidescroller --test
 python3 tools/check_consistency.py
 python3 tools/test_uci_prg.py
 python3 -m host.python.tests.test_integration
@@ -374,6 +375,15 @@ python3 -m host.python.haunted_basic --host <C64_IP> --ntsc --hold # leave GOODN
 ```bash
 python3 -m host.python.cyberpunk --host <C64_IP> --ntsc            # 18s skyline + spinners + synthwave
 python3 -m host.python.cyberpunk --host <C64_IP> --ntsc --duration 0 --hold
+```
+
+#### `host/python/sidescroller.py` — SKYLINE RUNNER (Side-Scroller + Live Game Director)
+Mario-style 60 fps double-buffered `$D016` fine-scrolling platformer with custom 128-tile charset (`$3800`), 11 custom hardware sprites (`$3C00–$3EBF`, `ptr = $F0..$FA`), infinite procedural world, and a **live Host Game Director** (terminal keys OR UDP port `6401`) to throw obstacles at the player in real time!
+```bash
+python3 -m host.python.sidescroller --host <C64_IP> --ntsc             # interactive (Joy 2/1 or WASD+SPACE)
+python3 -m host.python.sidescroller --host <C64_IP> --ntsc --autopilot # AI plays while you throw obstacles!
+# From another terminal (or AI script): b=wall p=pipe g=slime f=fireball m=meteor c=coins t=lava n=biome
+echo -n "m" | nc -u -w0 127.0.0.1 6401
 ```
 
 #### `host/python/game.py` — GRAVITY SIEGE (Interactive 60 fps Arcade Game)
