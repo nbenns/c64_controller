@@ -543,11 +543,15 @@ def main() -> None:
           f"to {target[0]}:{target[1]}", file=sys.stderr)
 
     hello_seen = False
+    port_changed = False
 
     def learn_hello() -> bool:
-        nonlocal target, hello_seen
+        nonlocal target, hello_seen, port_changed
+        prev_target = target
         peer, _ = client.poll_replies()
         target = client.target
+        if target != prev_target:
+            port_changed = True
         if peer is not None:
             hello_seen = True
         return peer is not None
