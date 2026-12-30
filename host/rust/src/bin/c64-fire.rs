@@ -59,18 +59,23 @@ fn step_fire(grid: &mut [u8], w: usize, h: usize, cooling: u16, rng: &mut Rng, i
     }
 }
 
-fn shade_screen(grid: &[u8]) -> [u8; 1000] {
+fn shade_screen(grid: &[u8], lut: &[u8; 16]) -> ([u8; 1000], [u8; 1000]) {
     let q = |v: u8| if v < 36 { 0u8 } else if v < 84 { 1 } else if v < 140 { 2 } else { 3 };
-    let mut out = [0u8; 1000];
+    let mut scr = [0u8; 1000];
+    let mut col = [0u8; 1000];
     for cy in 0..25 {
         let r0 = cy * 2 * 80;
         let r1 = r0 + 80;
         for cx in 0..40 {
             let x = cx * 2;
-            out[cy * 40 + cx] = (q(grid[r0 + x]) << 6) | (q(grid[r0 + x + 1]) << 4) | (q(grid[r1 + x]) << 2) | q(grid[r1 + x + 1]);
+            let (a, b, c, d) = (grid[r0 + x], grid[r0 + x + 1], grid[r1 + x], grid[r1 + x + 1]);
+            let idx = cy * 40 + cx;
+            scr[idx] = (q(a) << 6) | (q(b) << 4) | (q(c) << 2) | q(d);
+            let avg = (a as u16 + b as u16 + c as u16 + d as u16) >> 2;
+            col[idx] = lut[(avg >> 4).min(15) as usize];
         }
     }
-    out
+    (scr, col)
 }
 
 fn crackle_sid(rng: &mut Rng, ntsc: bool, intensity: i32) -> [u8; 25] {
@@ -149,7 +154,7 @@ fn main() {
     let mut mapped = [0u8; 1000];
     let t0 = Instant::now();
     let mut f = 0usize;
-    let dt = Duration::from_millis(if high { 50 } else { 40 });
+    let dt = Duration::from_millis(if high { 62 } else { 40 });
     while dur <= 0.0 || t0.elapsed().as_secs_f64() < dur {
         if let Some(st) = session.poll_input() {
             let joy = st.joy2 | st.joy1;
@@ -160,13 +165,6 @@ fn main() {
             let fb = joy & C64_JOY_FIRE != 0 || st.keys[7] & 0x10 != 0;
             if fb && !prev_fire {
                 pi = (pi + 1) % PALETTES.len();
-                if high {
-                    let seq = session.next_seq();
-                    let mut wr = PacketWriter::new(&mut buf, seq).unwrap();
-                    let _ = wr.mem_rle(COLOR_RAM_ADDR, &highres_colors(&PALETTES[pi].1));
-                    let pkt = wr.as_bytes().to_vec();
-                    let _ = session.send_raw(&pkt);
-                }
             }
             prev_fire = fb;
         }
@@ -177,7 +175,11 @@ fn main() {
             buf_idx ^= 1;
             let back = if buf_idx != 0 { SCR_B } else { SCR_A };
             let d018 = if buf_idx != 0 { D018_SHADE_B } else { D018_SHADE_A };
-            let _ = wr.mem_auto(back, &shade_screen(&grid)).and_then(|wr| wr.flip(0, d018, 0x08, 0x1B));
+            let (scr, col) = shade_screen(&grid, &PALETTES[pi].1);
+            let _ = wr.mem_auto(back, &scr)
+                .and_then(|wr| wr.mem_nibble(COLOR_RAM_ADDR, &col[..500]))
+                .and_then(|wr| wr.mem_nibble(COLOR_RAM_ADDR + 500, &col[500..]))
+                .and_then(|wr| wr.flip(0, d018, 0x08, 0x1B));
         } else {
             let lut = &PALETTES[pi].1;
             for i in 0..1000 { mapped[i] = lut[(grid[i] >> 4) as usize]; }

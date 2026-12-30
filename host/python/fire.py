@@ -156,11 +156,13 @@ class FireSim:
         cells = bytes(lut[min(15, h >> 4)] for h in self.grid[: self.width * self.height])
         return cells[:500], cells[500:1000]
 
-    def shade_screen(self) -> bytes:
-        """80x50 mode: quantize 2x2 sub-pixels to 4 density levels (0..3) per char."""
+    def shade_screen(self, palette_name: str = "denthor") -> tuple[bytes, bytes]:
+        """80x50 mode: 2x2 sub-pixel density byte + TRUE per-cell Color RAM from avg heat (no bands!)."""
         g = self.grid
         w = self.width
-        out = bytearray(1000)
+        lut = PALETTES[palette_name]
+        scr = bytearray(1000)
+        col = bytearray(1000)
 
         def q(v: int) -> int:
             if v < 36:
@@ -176,8 +178,12 @@ class FireSim:
             r1 = r0 + w
             for cx in range(40):
                 x = cx * 2
-                out[cy * 40 + cx] = (q(g[r0 + x]) << 6) | (q(g[r0 + x + 1]) << 4) | (q(g[r1 + x]) << 2) | q(g[r1 + x + 1])
-        return bytes(out)
+                a, b, c, d = g[r0 + x], g[r0 + x + 1], g[r1 + x], g[r1 + x + 1]
+                idx = cy * 40 + cx
+                scr[idx] = (q(a) << 6) | (q(b) << 4) | (q(c) << 2) | q(d)
+                avg_h = (a + b + c + d) >> 2
+                col[idx] = lut[min(15, avg_h >> 4)]
+        return bytes(scr), bytes(col)
 
     def border_glow(self, palette_name: str) -> int:
         lut = PALETTES[palette_name]
@@ -226,11 +232,18 @@ def run_self_tests() -> None:
     hi = FireSim(width=80, height=50, cooling=3)
     for _ in range(80):
         hi.step()
-    scr = hi.shade_screen()
-    assert len(scr) == 1000 and 0 in scr[:200] and max(scr[800:]) > 0
-    hpkt = build_packet(0, [chunk_mem_auto(SCR_A, scr), chunk_flip(0, D018_SHADE_A, d016=0x08, d011=0x1B)])
+    scr, col = hi.shade_screen("denthor")
+    assert len(scr) == 1000 and len(col) == 1000 and 0 in scr[:200] and max(scr[800:]) > 0
+    # Ensure high-res Color RAM is dynamic per-cell (not flat horizontal bands!)
+    assert len(set(col[680:720])) >= 3, f"expected dynamic per-cell colors in high-res mid-row, got {set(col[680:720])}"
+    hpkt = build_packet(0, [
+        chunk_mem_auto(SCR_A, scr),
+        chunk_mem_nibble(COLOR_RAM_ADDR, col[:500]),
+        chunk_mem_nibble(COLOR_RAM_ADDR + 500, col[500:]),
+        chunk_flip(0, D018_SHADE_A, d016=0x08, d011=0x1B),
+    ])
     assert len(hpkt) <= MAX_UCI_PACKET_BYTES
-    print(f"[fire-test] low={len(lpkt)} B (40x25 MEM_NIBBLE), high={len(hpkt)} B (80x50 shade RLE): PASSED!")
+    print(f"[fire-test] low={len(lpkt)} B (40x25 MEM_NIBBLE), high={len(hpkt)} B (80x50 shade+per-cell color): PASSED!")
 
 
 def main() -> None:
@@ -256,7 +269,7 @@ def main() -> None:
         sim.step()
     pal_idx = PALETTE_ORDER.index(args.palette)
     crackle_rng = random.Random(99)
-    dt = 1.0 / (20.0 if high else 25.0)
+    dt = 1.0 / (16.0 if high else 25.0)
 
     with C64Session(args.host, port=args.port, ntsc=args.ntsc, dry_run=args.dry_run, auto_restore=True) as c64:
         c64.enable_input(port=args.port, interval=3)
@@ -298,8 +311,6 @@ def main() -> None:
                     fire_btn = bool((joy & JOY_FIRE) or (st.keys[7] & 0x10))
                     if fire_btn and not prev_fire:
                         pal_idx = (pal_idx + 1) % len(PALETTE_ORDER)
-                        if high:
-                            c64.send_chunks([chunk_mem_rle(COLOR_RAM_ADDR, build_highres_color_ram(PALETTE_ORDER[pal_idx]))])
                     prev_fire = fire_btn
 
                 sim.step()
@@ -307,7 +318,13 @@ def main() -> None:
                     buf_idx ^= 1
                     back_scr = SCR_B if buf_idx else SCR_A
                     d018 = D018_SHADE_B if buf_idx else D018_SHADE_A
-                    chunks = [chunk_mem_auto(back_scr, sim.shade_screen()), chunk_flip(0, d018, d016=0x08, d011=0x1B)]
+                    scr, col = sim.shade_screen(PALETTE_ORDER[pal_idx])
+                    chunks = [
+                        chunk_mem_auto(back_scr, scr),
+                        chunk_mem_nibble(COLOR_RAM_ADDR, col[:500]),
+                        chunk_mem_nibble(COLOR_RAM_ADDR + 500, col[500:]),
+                        chunk_flip(0, d018, d016=0x08, d011=0x1B),
+                    ]
                 else:
                     top, bot = sim.color_nibbles(PALETTE_ORDER[pal_idx])
                     chunks = [chunk_mem_nibble(COLOR_RAM_ADDR, top), chunk_mem_nibble(COLOR_RAM_ADDR + 500, bot)]
