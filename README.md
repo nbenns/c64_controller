@@ -285,6 +285,7 @@ python3 -m host.python.haunted_basic --test
 python3 -m host.python.cyberpunk --test
 python3 -m host.python.game --test
 python3 -m host.python.dungeon --test
+python3 -m host.python.dashboard --test
 python3 tools/check_consistency.py
 python3 tools/test_uci_prg.py
 python3 -m host.python.tests.test_integration
@@ -375,6 +376,13 @@ python3 -m host.python.haunted_basic --host <C64_IP> --ntsc --hold # leave GOODN
 ```bash
 python3 -m host.python.cyberpunk --host <C64_IP> --ntsc            # 18s skyline + spinners + synthwave
 python3 -m host.python.cyberpunk --host <C64_IP> --ntsc --duration 0 --hold
+```
+
+#### `host/python/dashboard.py` — C64 Desk Companion Dashboard
+Live 1 Hz cell-diffed 320×200 hires hardware dashboard showing **clock/date**, **CPU % + sparkline**, **RAM/swap bars**, **load/uptime/temp/disk**, **live RX/TX network + sparkline**, **Bowmanville weather** (`open-meteo.com`, no API key), and **Git branch/state/HEAD** — with C64 keyboard/joystick controls (`B`/Fire cycles border mode: `black` / `status` / `copper`, `R` refreshes weather & git).
+```bash
+python3 -m host.python.dashboard --host <C64_IP> --ntsc
+python3 -m host.python.dashboard --host <C64_IP> --ntsc --border status
 ```
 
 #### `host/python/dungeon.py` — CRYPT OF ETHER (2-Player Co-op Dungeon Crawler)
