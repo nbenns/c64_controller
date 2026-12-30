@@ -210,12 +210,13 @@ def build_horror_sid(freq1: float, freq2: float, noise_hz: int = 0, vol: int = 1
 
 
 def _upload_bank(c64: C64Session, bmp: C64BitmapFrame, eye_shape: bytes, bank_idx: int) -> None:
+    # Drop the trailing FLIP packet so preloading stays invisible until the reveal.
     pkts, seq = build_bitmap_packets(bmp, bank_idx=bank_idx, start_seq=c64.seq, clear_overlays=False)
-    for pkt in pkts:
+    for pkt in pkts[:-1]:
         c64._emit(pkt)
         if not c64.dry_run:
             time.sleep(max(0.015, len(pkt) * 0.00010))
-    c64.seq = seq
+    c64.seq = (seq - 1) & 0xFF
     base = 0x4000 if bank_idx == 0 else 0x8000
     c64.send_chunks([chunk_mem_write(base + EYE_SPR_OFFSET, eye_shape)])
     if not c64.dry_run:

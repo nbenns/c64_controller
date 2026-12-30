@@ -313,13 +313,14 @@ def main() -> None:
         _write_line(c64, 5, "READY.", 14, sound=sound)
 
         # Silently preload both horror bitmap banks behind the comforting blue screen!
+        # Drop the trailing FLIP packet from build_bitmap_packets() so neither image flashes early.
         for bmp, bidx in ((glass_bmp, 0), (scream_bmp, 1)):
             pkts, seq = build_bitmap_packets(bmp, bank_idx=bidx, start_seq=c64.seq, clear_overlays=False)
-            for p in pkts:
+            for p in pkts[:-1]:
                 c64._emit(p)
                 if not args.dry_run:
                     time.sleep(max(0.020, len(p) * 0.00012))
-            c64.seq = seq
+            c64.seq = (seq - 1) & 0xFF
 
         # Act 1: Hold innocent BASIC V2 screen, then type by itself
         if not args.dry_run:
