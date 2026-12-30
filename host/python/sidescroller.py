@@ -170,29 +170,55 @@ def build_charset() -> bytes:
         cs[code * 8 : code * 8 + 8] = bytes(glyph)
 
     tiles: dict[int, tuple[int, ...]] = {
-        T_GRASS: (0x7E, 0xFF, 0xFF, 0xDB, 0x66, 0x42, 0x00, 0x55),
-        T_DIRT: (0xAA, 0x55, 0x08, 0x20, 0xAA, 0x12, 0x55, 0x84),
-        T_BRICK: (0xFE, 0xFE, 0xFE, 0x00, 0xEF, 0xEF, 0xEF, 0x00),
-        T_QBLOCK: (0x7E, 0xC3, 0xBD, 0x85, 0x99, 0x81, 0x99, 0x7E),
-        T_USED: (0x7E, 0xFF, 0xBD, 0xBD, 0xBD, 0xBD, 0xFF, 0x7E),
-        T_PIPE_TL: (0x7F, 0xFF, 0xBF, 0xBF, 0xBF, 0xBF, 0xFF, 0x7F),
-        T_PIPE_TR: (0xFE, 0xFF, 0xFD, 0xFD, 0xFD, 0xFD, 0xFF, 0xFE),
-        T_PIPE_SL: (0x3F, 0x37, 0x37, 0x37, 0x37, 0x37, 0x37, 0x37),
-        T_PIPE_SR: (0xFC, 0xEC, 0xEC, 0xEC, 0xEC, 0xEC, 0xEC, 0xEC),
-        T_CLOUD_L: (0x00, 0x00, 0x03, 0x0F, 0x1F, 0x3F, 0x1F, 0x07),
-        T_CLOUD_M: (0x00, 0x3C, 0x7E, 0xFF, 0xFF, 0xFF, 0xFF, 0x7E),
-        T_CLOUD_R: (0x00, 0x00, 0xC0, 0xF0, 0xF8, 0xFC, 0xF8, 0xE0),
-        T_MTN_L: (0x01, 0x03, 0x07, 0x0F, 0x1D, 0x3B, 0x77, 0xFF),
-        T_MTN_F: (0xFF, 0xEE, 0xDD, 0xFF, 0xBB, 0x77, 0xFF, 0xFF),
-        T_MTN_R: (0x80, 0xC0, 0xE0, 0xF0, 0xB8, 0xDC, 0xEE, 0xFF),
+        # Crisp, high-contrast 8-bit silhouettes (easy to read at a glance!)
+        T_GRASS: (0xFF, 0xFF, 0xDB, 0xFF, 0x66, 0x42, 0x00, 0x00),
+        T_DIRT: (0x00, 0x40, 0x00, 0x04, 0x00, 0x20, 0x00, 0x02),
+        T_BRICK: (0xFF, 0x81, 0x81, 0xFF, 0xF7, 0x10, 0x10, 0xFF),
+        T_QBLOCK: (0xFF, 0xC3, 0x99, 0x89, 0x99, 0x81, 0x99, 0xFF),
+        T_USED: (0xFF, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0xFF),
+        T_PIPE_TL: (0xFF, 0xFF, 0x80, 0x80, 0x80, 0x80, 0xFF, 0xFF),
+        T_PIPE_TR: (0xFF, 0xFF, 0x03, 0x03, 0x03, 0x03, 0xFF, 0xFF),
+        T_PIPE_SL: (0x38, 0x38, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30),
+        T_PIPE_SR: (0x1C, 0x1C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C),
+        T_CLOUD_L: (0x00, 0x00, 0x03, 0x0C, 0x10, 0x20, 0x40, 0x3F),
+        T_CLOUD_M: (0x00, 0x3C, 0x42, 0x81, 0x00, 0x00, 0x00, 0xFF),
+        T_CLOUD_R: (0x00, 0x00, 0xC0, 0x30, 0x08, 0x04, 0x02, 0xFC),
+        T_MTN_L: (0x00, 0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20),
+        T_MTN_F: (0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00),
+        T_MTN_R: (0x00, 0x00, 0x80, 0x40, 0x20, 0x10, 0x08, 0x04),
         T_SPIKE: (0x00, 0x18, 0x18, 0x3C, 0x3C, 0x7E, 0x7E, 0xFF),
-        T_LAVA_T: (0x00, 0x38, 0x7C, 0xFE, 0xFF, 0xEE, 0xFF, 0xFF),
-        T_LAVA_F: (0xFF, 0xF7, 0xDF, 0xFF, 0x7F, 0xFD, 0xFF, 0xEF),
+        T_LAVA_T: (0x00, 0x00, 0x66, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF),
+        T_LAVA_F: (0xFF, 0xBD, 0xFF, 0xDB, 0xFF, 0x7E, 0xFF, 0xEF),
         T_COIN: (0x18, 0x3C, 0x66, 0x7E, 0x7E, 0x66, 0x3C, 0x18),
     }
     for tid, rows in tiles.items():
         cs[tid * 8 : tid * 8 + 8] = bytes(rows)
     return bytes(cs)
+
+
+def build_fixed_color_ram() -> bytes:
+    """Build fixed row-banded Color RAM ($D800, 1000 B) so scrolling NEVER causes color streaks!
+
+    Color RAM is not double-buffered on the C64, so keeping colors locked to horizontal
+    world bands (clouds=white, blocks=yellow, pipes=lt-green, grass=green, ground=orange)
+    eliminates all vertical color ghosting AND cuts per-frame UDP traffic cleanly.
+    """
+    col = bytearray(1000)
+    for r in range(25):
+        if r == 0:
+            c = 1    # crisp white HUD
+        elif r <= 13:
+            c = 1    # bright white fluffy clouds against sky
+        elif r <= 17:
+            c = 7    # golden-yellow bricks & '?' coin blocks
+        elif r <= 20:
+            c = 13   # bright light-green pipes & subtle hills
+        elif r == 21:
+            c = 5    # lush green grass horizon rim
+        else:
+            c = 8    # warm orange-brown earth / lava contrast
+        col[r * 40 : (r + 1) * 40] = bytes([c]) * 40
+    return bytes(col)
 
 
 def _pack_sprite(rows: tuple[str, ...]) -> bytes:
@@ -724,7 +750,7 @@ class WorldEngine:
                 continue
             sy = max(50, min(230, int(round(a.y)) + 50))
             if a.kind == "slime":
-                ptr, col = (SPR_SLIME1 if (self.frame // 8) & 1 else SPR_SLIME2), 4
+                ptr, col = (SPR_SLIME1 if (self.frame // 8) & 1 else SPR_SLIME2), 2  # bold red enemy!
             elif a.kind == "coin":
                 ptr, col = (SPR_COIN1 if (self.frame // 8) & 1 else SPR_COIN2), 7
             elif a.kind == "fireball":
@@ -739,13 +765,13 @@ class WorldEngine:
 
     def build_raster(self) -> list[tuple[int, int, int]]:
         _name, border, top, mid, bot, _min = BIOMES[self.biome_idx]
-        # Keep sky calm and steady — only briefly tint border (never strobe whole sky $D021!)
-        bcol = 2 if (self.flash > 0 and self.flash % 2 == 0) else border
+        # Clean sky bands above ground + steady dark ground line (zero flashing!)
+        bcol = 2 if self.flash > 0 else border
         return [
             (58, 0x20, bcol), (58, 0x21, top),
             (116, 0x21, mid),
             (172, 0x21, bot),
-            (226, 0x21, 9 if self.biome_idx == 0 else bot),
+            (218, 0x21, 0),
         ]
 
     def build_sid(self) -> bytes:
@@ -878,12 +904,13 @@ def main() -> None:
 
     try:
         # Note: real hardware RTT (measured on 10.0.0.34, fw 3.16):
-        #   spr+rst+sid+flip ~12.6ms, +top_rle ~25.1ms, +bot_rle ~31.2ms, +sparse24 ~12.9ms.
-        # Running at 30 Hz (33.3ms/tick) with ACK_REQ-verified startup & preload keeps
-        # EVERY frame strictly inside budget with zero tearing, zero drops, and zero flashes!
-        tick_hz = 30
+        #   spr+rst+sid+flip ~12.6ms, +top_rle ~25.1ms, +bot_rle ~31.2ms.
+        # Fixed row-banded Color RAM eliminates ALL vertical color streaks & cuts UDP traffic.
+        # Running at 25 Hz (40ms/tick) gives generous headroom on every frame for metronome timing!
+        tick_hz = 25
         dt = 1.0 / tick_hz
-        world.scroll_speed = 2  # 2 px/tick * 30 Hz = 60 px/s silky smooth integer scroll
+        world.scroll_speed = 2  # 2 px/tick * 25 Hz = 50 px/s steady smooth integer scroll
+        fixed_colors = build_fixed_color_ram()
         with C64Session(args.host, port=args.port, ntsc=args.ntsc, dry_run=args.dry_run, auto_restore=True) as c64:
             # 1. Enable INPUT_SUB (interval=2 -> 30 Hz) FIRST so ACK_REQ uses dedicated ZP_TX_SOCK!
             local_ip = c64.enable_input(port=args.port, interval=2)
@@ -895,13 +922,13 @@ def main() -> None:
             for ptr, shape in spr_bank:
                 c64.send_chunks([chunk_mem_write(0x3000 + (ptr - 0xC0) * 64, shape)], wait_ack=not args.dry_run, timeout=0.3)
 
-            # 3. ACK-verified initialization of BOTH scroll buffers ($3000/$3400) & Color RAM
-            tiles, cols = world.viewport_bytes(0)
+            # 3. ACK-verified initialization of BOTH scroll buffers ($3000/$3400) & FIXED Color RAM
+            tiles, _ = world.viewport_bytes(0)
             next_tiles, _ = world.viewport_bytes(1)
-            hud_t, hud_c = world.hud_bytes()
+            hud_t, _ = world.hud_bytes()
             c64.send_chunks([chunk_mem_rle(SCR_A, hud_t), chunk_mem_rle(SCR_A + 40, tiles)], wait_ack=not args.dry_run, timeout=0.5)
             c64.send_chunks([chunk_mem_rle(SCR_B, hud_t), chunk_mem_rle(SCR_B + 40, next_tiles)], wait_ack=not args.dry_run, timeout=0.5)
-            c64.send_chunks([chunk_mem_rle(COLOR_RAM_ADDR, hud_c), chunk_mem_rle(COLOR_RAM_ADDR + 40, cols)], wait_ack=not args.dry_run, timeout=0.5)
+            c64.send_chunks([chunk_mem_rle(COLOR_RAM_ADDR, fixed_colors)], wait_ack=not args.dry_run, timeout=0.5)
             c64.send_chunks([chunk_flip(0, D018_A, d016=0x07, d011=0x1B)], wait_ack=not args.dry_run, timeout=0.3)
 
             print(f"[sidescroller] SKYLINE RUNNER live ({tick_hz} Hz lockstep, C64 TX -> {local_ip}:{args.port})")
@@ -913,8 +940,6 @@ def main() -> None:
             keys = b"\x00" * 8
             front_idx = 0
             last_col = int(world.cam_x // 8)
-            last_colors = cols
-            pending_color_diffs: list[tuple[int, int]] = []
             preload_stage = 0  # 0=done, 1=top half tiles, 2=bot half tiles, 3=hud
             preload_tiles = next_tiles
             back_ready = True  # B is already preloaded with col 1!
@@ -943,17 +968,9 @@ def main() -> None:
                         last_col = cur_col
                         front_idx ^= 1
                         back_ready = False
-                        _, new_cols = world.viewport_bytes(0)
-                        pending_color_diffs.extend(
-                            (COLOR_RAM_ADDR + 40 + i, new_cols[i])
-                            for i in range(960)
-                            if new_cols[i] != last_colors[i]
-                        )
-                        last_colors = new_cols
                         preload_tiles, _ = world.viewport_bytes(1)
                         preload_stage = 1
                     else:
-                        # Clamp scroll cleanly until preload finishes
                         fine_x = 0
 
                 front_d018 = D018_B if front_idx else D018_A
@@ -963,7 +980,7 @@ def main() -> None:
                 if not args.no_sound:
                     chunks.append(chunk_sid_frame(world.build_sid()))
 
-                # ACK-verified back-buffer preload (strictly <= 31.2 ms RTT, fits 33.3 ms tick!)
+                # Zero Color RAM writes during scroll! Just ACK-verified back-buffer preload.
                 need_ack = False
                 back_scr = SCR_A if front_idx else SCR_B
                 if preload_stage == 1:
@@ -982,10 +999,6 @@ def main() -> None:
                     preload_stage = 0
                     back_ready = True
                     need_ack = True
-                elif pending_color_diffs:
-                    batch = pending_color_diffs[:24]
-                    pending_color_diffs = pending_color_diffs[24:]
-                    chunks.append(chunk_mem_sparse(batch))
 
                 if sum(len(c) for c in chunks) + 4 > MAX_UCI_PACKET_BYTES:
                     chunks = chunks[:4]
