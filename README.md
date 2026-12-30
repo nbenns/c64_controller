@@ -284,7 +284,6 @@ python3 -m host.python.horror --test
 python3 -m host.python.haunted_basic --test
 python3 -m host.python.cyberpunk --test
 python3 -m host.python.game --test
-python3 -m host.python.sidescroller --test
 python3 tools/check_consistency.py
 python3 tools/test_uci_prg.py
 python3 -m host.python.tests.test_integration
@@ -375,14 +374,6 @@ python3 -m host.python.haunted_basic --host <C64_IP> --ntsc --hold # leave GOODN
 ```bash
 python3 -m host.python.cyberpunk --host <C64_IP> --ntsc            # 18s skyline + spinners + synthwave
 python3 -m host.python.cyberpunk --host <C64_IP> --ntsc --duration 0 --hold
-```
-
-#### `host/python/sidescroller.py` — SKYLINE RUNNER (Side-Scroller + Web Game Director GUI)
-Mario-style 25 Hz ACK-locked double-buffered `$D016` fine-scrolling platformer with custom 128-tile charset (`$3800`), 14 custom hardware sprites (`$3C00–$3F7F`, `ptr = $F0..$FD`), fixed row-banded Color RAM (zero color streaks), rare pits, enemy-driven waves (Slimes, swooping Bats, bouncing Hoppers, Fireballs, Meteors), and a **zero-dependency Web Game Director GUI** (`http://127.0.0.1:8080`, opens automatically)!
-```bash
-python3 -m host.python.sidescroller --host <C64_IP> --ntsc             # interactive (Joy 2/1 or WASD+SPACE)
-python3 -m host.python.sidescroller --host <C64_IP> --ntsc --autopilot # AI plays while you spawn enemies in the GUI!
-python3 -m host.python.sidescroller --host <C64_IP> --ntsc --gui-host 0.0.0.0  # control from phone/LAN too
 ```
 
 #### `host/python/game.py` — GRAVITY SIEGE (Interactive 60 fps Arcade Game)
