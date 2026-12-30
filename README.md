@@ -18,7 +18,7 @@ A raster-synchronized remote demo engine where a modern host (**Python** or **Ru
 - **`c64/src/`:** Modular `ca65` receiver — `engine.s`, `zp.inc`, `chunks.inc` (`0x01`–`0x0C` + `nmi_digi`), `input.inc` (`0x0E` + `0xB6`), `reu.inc` (`0x0D`), `uci.inc`, `irq.inc`, `diag.inc`, `ui.inc`.
 - **`host/c/`:** Portable zero-heap C99 ABI library (`libc64streamer.so`) + C test binary.
 - **`host/python/`:** Core SDK & modules (`protocol.py`, `transport.py`, `decoder.py`, `palette.py`, `video_codec.py`, `client.py`, `canvas.py`, `mcp_server.py`), utilities/streamers (`streamer.py`, `demo.py`, `bitmap.py`, `av_stream.py`, `movie.py`, `dashboard.py`, `news_feed.py`), interactive games (`game.py`, `dungeon.py`), and demos (`science.py`, `lcars.py`, `horror.py`, `haunted_basic.py`, `cyberpunk.py`).
-- **`host/rust/`:** Zero-external-dependency Rust crate linking directly to `libc64streamer.so` with 6 matching binaries (`c64-streamer`, `c64-demo`, `c64-bitmap`, `c64-canvas`, `c64-av`, `c64-movie`).
+- **`host/rust/`:** Zero-external-dependency Rust crate linking directly to `libc64streamer.so` with 15 matching binaries (`c64-streamer`, `c64-demo`, `c64-bitmap`, `c64-canvas`, `c64-av`, `c64-movie`, `c64-lcars`, `c64-horror`, `c64-haunted-basic`, `c64-cyberpunk`, `c64-science`, `c64-dashboard`, `c64-news`, `c64-game`, `c64-dungeon`).
 - **`scripts/`:** `verify_vice.py` (automated build + test suite), `run_vice.py` (launch Flatpak VICE), `deploy_c64.py` (FTP upload).
 - **`tools/`:** `discover_c64.py` (LAN scanner), `check_consistency.py` (cross-language checks), `test_uci_prg.py` (6502 CPU + UCI/VIC/CIA/REU simulator).
 - **`media/`:** Gitignored local `.reu` movies and source clips.
@@ -435,6 +435,7 @@ host/rust/target/release/c64-streamer --host <C64_IP> --stream-text
 host/rust/target/release/c64-streamer --host <C64_IP> --ntsc --stream-copper --copper-bars 4 --border-only
 host/rust/target/release/c64-streamer --host <C64_IP> --ntsc --stream-sprites --sprite-count 24
 host/rust/target/release/c64-streamer --host <C64_IP> --ntsc --stream-canvas --canvas-mode hires
+host/rust/target/release/c64-streamer --host <C64_IP> --ntsc --stream-input
 
 host/rust/target/release/c64-demo --host <C64_IP> --ntsc
 host/rust/target/release/c64-bitmap --host <C64_IP> --ntsc --demo palette
@@ -444,6 +445,15 @@ host/rust/target/release/c64-canvas --host <C64_IP> --ntsc --mode hires
 host/rust/target/release/c64-av --host <C64_IP> --ntsc --color 13
 host/rust/target/release/c64-movie --output media/movie.reu --fps 30 --duration 6 --ntsc
 host/rust/target/release/c64-movie --loop --host <C64_IP>
+host/rust/target/release/c64-lcars --host <C64_IP> --ntsc --hold
+host/rust/target/release/c64-horror --host <C64_IP> --ntsc
+host/rust/target/release/c64-haunted-basic --host <C64_IP> --ntsc
+host/rust/target/release/c64-cyberpunk --host <C64_IP> --ntsc
+host/rust/target/release/c64-science --host <C64_IP> --ntsc --mode all
+host/rust/target/release/c64-dashboard --host <C64_IP> --ntsc --border status
+host/rust/target/release/c64-news --host <C64_IP> --ntsc
+host/rust/target/release/c64-game --host <C64_IP> --ntsc
+host/rust/target/release/c64-dungeon --host <C64_IP> --ntsc
 ```
 
 ---

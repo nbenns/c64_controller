@@ -18,6 +18,46 @@ fn main() {
     let frame_hz: u32 = if ntsc { 60 } else { 50 };
     let frame_dt = Duration::from_secs_f64(1.0 / frame_hz as f64);
 
+    if has_flag(&args, "--stream-input") {
+        let dur: f64 = parse_flag_value(&args, "--duration").and_then(|v| v.parse().ok()).unwrap_or(20.0);
+        let mut session = C64Session::connect(&host, port, src_port, dry_run, false).unwrap();
+        let ip = session.enable_input(&host, port, 1);
+        if dry_run {
+            println!("[dry-run] INPUT_SUB -> {}.{}.{}.{}:{}", ip[0], ip[1], ip[2], ip[3], port);
+            session.disable_input();
+            return;
+        }
+        let mut buf = [0u8; 64];
+        std::thread::sleep(Duration::from_millis(50));
+        let tok = session.next_ack_tok();
+        let mut w = PacketWriter::new(&mut buf, session.next_seq()).unwrap();
+        w.ping(5).unwrap().ack_req(tok).unwrap();
+        session.send_raw(w.as_bytes()).unwrap();
+        let ok = session.wait_ack(tok, Duration::from_millis(500));
+        println!("[c64-streamer] INPUT_SUB -> {}.{}.{}.{}:{}, ACK_REQ={}", ip[0], ip[1], ip[2], ip[3], port, if ok { "OK" } else { "TIMEOUT" });
+        let start = std::time::Instant::now();
+        let mut prev = (0u8, 0u8, [0u8; 8]);
+        while dur <= 0.0 || start.elapsed().as_secs_f64() < dur {
+            if let Some(st) = session.poll_input() {
+                let sig = (st.joy2, st.joy1, st.keys);
+                if sig != prev {
+                    prev = sig;
+                    let j2 = c64_host::hires::joy_directions(st.joy2);
+                    let j1 = c64_host::hires::joy_directions(st.joy1);
+                    let ks = c64_host::hires::pressed_keys(&st);
+                    println!("[input] seq={:3} joy2={j2:?} joy1={j1:?} keys={ks:?}", st.seq);
+                    let col = if (st.joy2 | st.joy1) & 0x10 != 0 { 1 } else if st.joy2 != 0 || st.joy1 != 0 || st.keys.iter().any(|&k| k != 0) { 3 } else { 5 };
+                    let mut w = PacketWriter::new(&mut buf, session.next_seq()).unwrap();
+                    w.ping(col).unwrap();
+                    let _ = session.send_raw(w.as_bytes());
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        session.disable_input();
+        return;
+    }
+
     if has_flag(&args, "--stream-canvas") {
         let mode = match parse_flag_value(&args, "--canvas-mode").as_deref() {
             Some("koala") => CanvasMode::Koala,

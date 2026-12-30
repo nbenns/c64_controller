@@ -30,3 +30,39 @@ path = "src/bin/c64-av.rs"
 [[bin]]
 name = "c64-movie"
 path = "src/bin/c64-movie.rs"
+
+[[bin]]
+name = "c64-lcars"
+path = "src/bin/c64-lcars.rs"
+
+[[bin]]
+name = "c64-horror"
+path = "src/bin/c64-horror.rs"
+
+[[bin]]
+name = "c64-haunted-basic"
+path = "src/bin/c64-haunted-basic.rs"
+
+[[bin]]
+name = "c64-cyberpunk"
+path = "src/bin/c64-cyberpunk.rs"
+
+[[bin]]
+name = "c64-science"
+path = "src/bin/c64-science.rs"
+
+[[bin]]
+name = "c64-dashboard"
+path = "src/bin/c64-dashboard.rs"
+
+[[bin]]
+name = "c64-news"
+path = "src/bin/c64-news.rs"
+
+[[bin]]
+name = "c64-game"
+path = "src/bin/c64-game.rs"
+
+[[bin]]
+name = "c64-dungeon"
+path = "src/bin/c64-dungeon.rs"

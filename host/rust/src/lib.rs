@@ -3,6 +3,7 @@
 pub mod canvas;
 pub mod ffi;
 pub mod generators;
+pub mod hires;
 pub mod movie;
 
 use std::ffi::CString;
@@ -213,6 +214,8 @@ pub struct C64Session {
     pub seq: u8,
     pub dry_run: bool,
     pub auto_restore: bool,
+    pub ntsc: bool,
+    ack_tok: u8,
 }
 
 impl C64Session {
@@ -232,7 +235,222 @@ impl C64Session {
             seq: 0,
             dry_run,
             auto_restore,
+            ntsc: true,
+            ack_tok: 1,
         })
+    }
+
+    pub fn with_ntsc(mut self, ntsc: bool) -> Self {
+        self.ntsc = ntsc;
+        self
+    }
+
+    pub fn local_ip_for(host: &str, port: u16) -> [u8; 4] {
+        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            if sock.connect((host, port)).is_ok() {
+                if let Ok(std::net::SocketAddr::V4(v4)) = sock.local_addr() {
+                    return v4.ip().octets();
+                }
+            }
+        }
+        [127, 0, 0, 1]
+    }
+
+    pub fn next_ack_tok(&mut self) -> u8 {
+        let t = self.ack_tok;
+        self.ack_tok = self.ack_tok.wrapping_add(1).max(1);
+        t
+    }
+
+    pub fn wait_ack(&mut self, token: u8, timeout: Duration) -> bool {
+        if self.dry_run || self.handle.is_null() {
+            return true;
+        }
+        let start = std::time::Instant::now();
+        while start.elapsed() < timeout {
+            let (_, got) = self.poll_replies();
+            if got == Some(token) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        false
+    }
+
+    pub fn enable_input(&mut self, host: &str, port: u16, interval: u8) -> [u8; 4] {
+        let ip = if self.dry_run { [127, 0, 0, 1] } else { Self::local_ip_for(host, port) };
+        let mut buf = [0u8; 32];
+        let seq = self.next_seq();
+        let mut w = PacketWriter::new(&mut buf, seq).unwrap();
+        let _ = w.input_sub(ip, port, interval.max(1));
+        let pkt = w.as_bytes().to_vec();
+        let _ = self.send_raw(&pkt);
+        ip
+    }
+
+    pub fn disable_input(&mut self) {
+        let mut buf = [0u8; 32];
+        let seq = self.next_seq();
+        let mut w = PacketWriter::new(&mut buf, seq).unwrap();
+        let _ = w.input_sub([0, 0, 0, 0], 0, 0);
+        let pkt = w.as_bytes().to_vec();
+        let _ = self.send_raw(&pkt);
+    }
+
+    pub fn mute_sid(&mut self) {
+        let mut buf = [0u8; 64];
+        let seq = self.next_seq();
+        let mut w = PacketWriter::new(&mut buf, seq).unwrap();
+        let _ = w.sid_frame(&[0u8; 25]);
+        let pkt = w.as_bytes().to_vec();
+        let _ = self.send_raw(&pkt);
+    }
+
+    pub fn clear_raster(&mut self) {
+        let mut buf = [0u8; 16];
+        let seq = self.next_seq();
+        let mut w = PacketWriter::new(&mut buf, seq).unwrap();
+        let _ = w.raster_list(&[]);
+        let pkt = w.as_bytes().to_vec();
+        let _ = self.send_raw(&pkt);
+    }
+
+    pub fn clear_sprites(&mut self) {
+        let mut buf = [0u8; 16];
+        let seq = self.next_seq();
+        let mut w = PacketWriter::new(&mut buf, seq).unwrap();
+        let _ = w.sprite_list(&[]);
+        let pkt = w.as_bytes().to_vec();
+        let _ = self.send_raw(&pkt);
+    }
+
+    pub fn set_digi_rate(&mut self, rate_hz: u32) {
+        let clk = if self.ntsc { SID_CLOCK_NTSC } else { SID_CLOCK_PAL };
+        let latch = (clk / rate_hz.clamp(1500, 6000) as f64).round().clamp(170.0, 65535.0) as u16;
+        let mut buf = [0u8; 32];
+        let seq = self.next_seq();
+        let mut w = PacketWriter::new(&mut buf, seq).unwrap();
+        let _ = w.mem_write(0xDD04, &latch.to_le_bytes());
+        let pkt = w.as_bytes().to_vec();
+        let _ = self.send_raw(&pkt);
+    }
+
+    pub fn stop_digi(&mut self) {
+        let mut buf = [0u8; 16];
+        let seq = self.next_seq();
+        let mut w = PacketWriter::new(&mut buf, seq).unwrap();
+        let _ = w.digi_pcm(&[]);
+        let pkt = w.as_bytes().to_vec();
+        let _ = self.send_raw(&pkt);
+    }
+
+    /// Stream synthesized speech (`espeak-ng` + `ffmpeg`) out of the C64 SID via 4-bit DIGI_PCM.
+    /// Starts DIGI_PCM BEFORE writing $DD04/$DD05 so engine.prg preserves the target sample rate.
+    pub fn speak_tts(&mut self, text: &str, rate_hz: u32, whisper: bool, speed: u32, pitch: u32, gain: f32) {
+        if self.dry_run {
+            return;
+        }
+        let voice = if whisper { "en-us+whisper" } else { "en-us" };
+        let wav = format!("/tmp/c64_tts_{}.wav", std::process::id());
+        let ok = std::process::Command::new("espeak-ng")
+            .args(["-v", voice, "-s", &speed.to_string(), "-p", &pitch.to_string(), "-a", "200", "-w", &wav, text])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok {
+            let _ = std::process::Command::new("espeak-ng")
+                .args(["-v", "en-us", "-s", &speed.to_string(), "-p", &pitch.to_string(), "-a", "200", "-w", &wav, text])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        let lp = ((rate_hz as f32 * 0.44) as u32).min(2600);
+        let af = format!("highpass=f=180,lowpass=f={lp},acompressor=threshold=0.07:ratio=8:attack=2:release=45:makeup=3.5,dynaudnorm=f=70:g=5,alimiter=limit=0.95");
+        let pcm = std::process::Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-y", "-i", &wav, "-af", &af, "-ac", "1", "-ar", &rate_hz.to_string(), "-f", "u8", "-"])
+            .output()
+            .map(|o| o.stdout)
+            .unwrap_or_default();
+        let _ = std::fs::remove_file(&wav);
+        if pcm.len() < 2 {
+            return;
+        }
+        let mean: f32 = pcm.iter().map(|&b| b as f32).sum::<f32>() / pcm.len() as f32;
+        let centered: Vec<u8> = pcm.iter().map(|&b| ((b as f32 - mean) * gain + 128.0).clamp(0.0, 255.0) as u8).collect();
+        let packed = match pack_u8_to_digi4(&centered, 1.0) {
+            Ok(p) => p,
+            Err(_) => return,
+        };
+        let mut buf = [0u8; 256];
+        let mut pos = 0;
+        let p0 = packed.len().min(180);
+        let seq = self.next_seq();
+        if let Ok(mut w) = PacketWriter::new(&mut buf, seq) {
+            let _ = w.digi_pcm(&packed[..p0]);
+            let pkt = w.as_bytes().to_vec();
+            let _ = self.send_raw(&pkt);
+        }
+        pos += p0;
+        self.set_digi_rate(rate_hz);
+        std::thread::sleep(Duration::from_millis(12));
+        if pos < packed.len() {
+            let p1 = (packed.len() - pos).min(180);
+            let seq = self.next_seq();
+            if let Ok(mut w) = PacketWriter::new(&mut buf, seq) {
+                let _ = w.digi_pcm(&packed[pos..pos + p1]);
+                let pkt = w.as_bytes().to_vec();
+                let _ = self.send_raw(&pkt);
+            }
+            pos += p1;
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        let t0 = std::time::Instant::now();
+        let mut sent = 0usize;
+        while pos < packed.len() {
+            let seg = (packed.len() - pos).min(160);
+            let seq = self.next_seq();
+            if let Ok(mut w) = PacketWriter::new(&mut buf, seq) {
+                let _ = w.digi_pcm(&packed[pos..pos + seg]);
+                let pkt = w.as_bytes().to_vec();
+                let _ = self.send_raw(&pkt);
+            }
+            pos += seg;
+            sent += seg;
+            let target = Duration::from_secs_f64((sent * 2) as f64 / rate_hz as f64);
+            if let Some(rem) = target.checked_sub(t0.elapsed()) {
+                std::thread::sleep(rem);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(450));
+        self.stop_digi();
+    }
+
+    pub fn send_bitmap(&mut self, bmp: &canvas::C64BitmapFrame, bank_idx: usize, clear_overlays: bool, include_flip: bool) {
+        let mut pkts = canvas::build_bitmap_packets(bmp, bank_idx, self.seq, clear_overlays);
+        if !include_flip && !pkts.is_empty() {
+            pkts.pop();
+        }
+        self.seq = self.seq.wrapping_add(pkts.len() as u8);
+        for (i, pkt) in pkts.iter().enumerate() {
+            let last = include_flip && i + 1 == pkts.len();
+            let repeats = if last && !self.dry_run { 3 } else { 1 };
+            for r in 0..repeats {
+                let _ = self.send_raw(pkt);
+                if r + 1 < repeats {
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+            }
+            if !last && !self.dry_run {
+                let ms = (pkt.len() as u64 / 10).max(15);
+                std::thread::sleep(Duration::from_millis(ms));
+            }
+        }
+    }
+
+    pub fn send_frame_packets(&mut self, pkt: &[u8]) {
+        let _ = self.send_raw(pkt);
     }
 
     pub fn next_seq(&mut self) -> u8 {
