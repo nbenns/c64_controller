@@ -38,6 +38,7 @@ host-test: host-lib
 	python3 -m host.python.mcp_server --test
 	python3 -m host.python.lcars --test
 	python3 -m host.python.horror --test
+	python3 -m host.python.haunted_basic --test
 
 host-dry-run: host-lib
 	python3 host/python/streamer.py --dry-run --ping

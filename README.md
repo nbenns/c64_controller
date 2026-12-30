@@ -281,6 +281,7 @@ python3 -m host.python.canvas --test
 python3 -m host.python.mcp_server --test
 python3 -m host.python.lcars --test
 python3 -m host.python.horror --test
+python3 -m host.python.haunted_basic --test
 python3 tools/check_consistency.py
 python3 tools/test_uci_prg.py
 python3 -m host.python.tests.test_integration
@@ -358,6 +359,12 @@ python3 -m host.python.lcars --host <C64_IP> --ntsc --duration 0 --hold
 ```bash
 python3 -m host.python.horror --host <C64_IP> --ntsc               # 16s 4-act scare sequence
 python3 -m host.python.horror --host <C64_IP> --ntsc --hold        # keep final skull visible
+```
+
+#### `host/python/haunted_basic.py` — Possessed C64 BASIC V2 Sequence
+```bash
+python3 -m host.python.haunted_basic --host <C64_IP> --ntsc        # fake boot + whispers + scare
+python3 -m host.python.haunted_basic --host <C64_IP> --ntsc --hold # leave GOODNIGHT. on screen
 ```
 
 #### `host/python/movie.py` — REU Full-Screen Movie Encoder & Remote Player
