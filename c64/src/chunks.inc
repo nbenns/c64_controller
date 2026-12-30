@@ -554,7 +554,9 @@ chunk_xor_rle:
 xrle_loop:
         lda ZP_RLE_LEN_LO
         ora ZP_RLE_LEN_HI
-        beq xrle_done
+        bne xrle_not_done
+        jmp xrle_done
+xrle_not_done:
         jsr rle_get_byte
         cmp #$80
         bcs xrle_run
@@ -562,22 +564,50 @@ xrle_loop:
         adc #$01
         sta ZP_TMP              ; literal count (1..128)
 xrle_lit_loop:
+        ldx ZP_TMP              ; literal count (1..128)
+        ldy #$00
+xrle_lit_inner:
         lda ZP_RLE_LEN_LO
         ora ZP_RLE_LEN_HI
-        beq xrle_abort
-        jsr rle_get_byte
-        tax                     ; refresh Z from A (skip 0x00 writes)
+        bne xrle_lit_ok
+        jmp xrle_abort
+xrle_lit_ok:
+        lda ZP_RLE_LEN_LO
+        bne xrle_lit_dec_lo
+        dec ZP_RLE_LEN_HI
+xrle_lit_dec_lo:
+        dec ZP_RLE_LEN_LO
+        lda ZP_PKT_END_LO
+        bne xrle_lit_ep_lo
+        dec ZP_PKT_END_HI
+xrle_lit_ep_lo:
+        dec ZP_PKT_END_LO
+        lda UCI_CTRL
+        bpl xrle_lit_slow
+        lda UCI_RESP
+        jmp xrle_lit_check
+xrle_lit_slow:
+        jsr uci_raw_byte
+        bcs xrle_abort
+xrle_lit_check:
+        cmp #$00                ; skip 0x00 writes without clobbering X counter
         beq xrle_lit_adv
-        ldy #$00
         eor (ZP_DST_LO),y
         sta (ZP_DST_LO),y
 xrle_lit_adv:
-        inc ZP_DST_LO
-        bne xrle_lit_no_carry
+        iny
+        bne xrle_lit_nc
         inc ZP_DST_HI
-xrle_lit_no_carry:
-        dec ZP_TMP
-        bne xrle_lit_loop
+xrle_lit_nc:
+        dex
+        bne xrle_lit_inner
+        tya                     ; advance ZP_DST by Y once after literal block
+        clc
+        adc ZP_DST_LO
+        sta ZP_DST_LO
+        bcc xrle_lit_adv_done
+        inc ZP_DST_HI
+xrle_lit_adv_done:
         jmp xrle_loop
 xrle_run:
         and #$7F
@@ -591,25 +621,34 @@ xrle_run:
         tax                     ; refresh Z from val
         beq xrle_skip_run       ; val == 0: advance DST by ZP_TMP in O(1)!
         sta ZP_SRC_LO           ; stash non-zero XOR mask
+        ldx ZP_TMP              ; repeat count in X (saves 6 cyc/byte!)
         ldy #$00
 xrle_run_loop:
         lda (ZP_DST_LO),y
         eor ZP_SRC_LO
         sta (ZP_DST_LO),y
-        inc ZP_DST_LO
-        bne xrle_run_no_carry
+        iny
+        bne xrle_run_nc
         inc ZP_DST_HI
-xrle_run_no_carry:
-        dec ZP_TMP
+xrle_run_nc:
+        dex
         bne xrle_run_loop
+        tya                     ; advance ZP_DST by Y once after run
+        clc
+        adc ZP_DST_LO
+        sta ZP_DST_LO
+        bcc xrle_run_adv_done
+        inc ZP_DST_HI
+xrle_run_adv_done:
         jmp xrle_loop
 xrle_skip_run:
         lda ZP_DST_LO
         clc
         adc ZP_TMP
         sta ZP_DST_LO
-        bcc xrle_loop
+        bcc xrle_skip_nc
         inc ZP_DST_HI
+xrle_skip_nc:
         jmp xrle_loop
 xrle_done:
         dec ZP_CHUNKS
