@@ -17,7 +17,7 @@ A raster-synchronized remote demo engine where a modern host (**Python** or **Ru
 ## Project Layout
 - **`c64/src/`:** Modular `ca65` receiver — `engine.s`, `zp.inc`, `chunks.inc` (`0x01`–`0x0C` + `nmi_digi`), `input.inc` (`0x0E` + `0xB6`), `reu.inc` (`0x0D`), `uci.inc`, `irq.inc`, `diag.inc`, `ui.inc`.
 - **`host/c/`:** Portable zero-heap C99 ABI library (`libc64streamer.so`) + C test binary.
-- **`host/python/`:** Core SDK & modules (`protocol.py`, `transport.py`, `decoder.py`, `palette.py`, `video_codec.py`, `client.py`, `canvas.py`, `mcp_server.py`), utilities/streamers (`streamer.py`, `demo.py`, `bitmap.py`, `av_stream.py`, `movie.py`, `dashboard.py`), interactive games (`game.py`, `dungeon.py`), and demos (`lcars.py`, `horror.py`, `haunted_basic.py`, `cyberpunk.py`).
+- **`host/python/`:** Core SDK & modules (`protocol.py`, `transport.py`, `decoder.py`, `palette.py`, `video_codec.py`, `client.py`, `canvas.py`, `mcp_server.py`), utilities/streamers (`streamer.py`, `demo.py`, `bitmap.py`, `av_stream.py`, `movie.py`, `dashboard.py`, `news_feed.py`), interactive games (`game.py`, `dungeon.py`), and demos (`science.py`, `lcars.py`, `horror.py`, `haunted_basic.py`, `cyberpunk.py`).
 - **`host/rust/`:** Zero-external-dependency Rust crate linking directly to `libc64streamer.so` with 6 matching binaries (`c64-streamer`, `c64-demo`, `c64-bitmap`, `c64-canvas`, `c64-av`, `c64-movie`).
 - **`scripts/`:** `verify_vice.py` (automated build + test suite), `run_vice.py` (launch Flatpak VICE), `deploy_c64.py` (FTP upload).
 - **`tools/`:** `discover_c64.py` (LAN scanner), `check_consistency.py` (cross-language checks), `test_uci_prg.py` (6502 CPU + UCI/VIC/CIA/REU simulator).
@@ -382,7 +382,7 @@ python3 -m host.python.cyberpunk --host <C64_IP> --ntsc --duration 0 --hold
 ```
 
 #### `host/python/news_feed.py` — Live Conflict & World News Feed Terminal
-Polls public RSS feeds (**BBC World**, **UN Peace & Security**, **Al Jazeera**, **NYT World** — zero API key), filters conflict/war headlines (toggleable to `ALL`), and renders crisp double-buffered 5-headline pages in 320×200 hires (`N`/`P`/Fire page, `F` toggle `WAR`/`ALL`, `R` refresh).
+Polls public RSS feeds (**BBC World**, **UN Peace & Security**, **Al Jazeera**, **NYT World** — zero API key), filters conflict/war headlines (toggleable to `ALL`), and renders crisp double-buffered 5-headline pages in 320×200 hires with **manual paging by default** (`N`/`P`/Fire page, `F` toggle `WAR`/`ALL`, `R` refresh; pass `--page-seconds 12` to auto-cycle).
 ```bash
 python3 -m host.python.news_feed --host <C64_IP> --ntsc               # conflict/war headlines
 python3 -m host.python.news_feed --host <C64_IP> --ntsc --filter all  # all world news
