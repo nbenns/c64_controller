@@ -329,12 +329,13 @@ host/rust/target/release/c64-cyberpunk --host <C64_IP> --ntsc --hold
 ---
 
 ## 11. `science.py` / `c64-science`
-Four 60 fps hardware-sprite science & math visualizers over static 320×200 hires backdrops with SID harmonic sonification: `lissajous`, `lorenz`, `bohr`, `solar`.
+Five 60 fps hardware-sprite science & math visualizers over static 320×200 hires backdrops with SID harmonic sonification: `lissajous`, `lorenz`, `bohr`, `solar`, and **`maxwell`** (3D EM wave + bold 8×8 Maxwell's equations).
 
 **C64 Controls:** `SPACE` or Joystick Fire cycles scenes.
 
 ```bash
 python3 -m host.python.science --host <C64_IP> --ntsc
+python3 -m host.python.science --host <C64_IP> --ntsc --mode maxwell
 python3 -m host.python.science --host <C64_IP> --ntsc --mode lorenz
 host/rust/target/release/c64-science --host <C64_IP> --ntsc --mode all --seconds 15
 ```
@@ -344,7 +345,7 @@ host/rust/target/release/c64-science --host <C64_IP> --ntsc --mode all --seconds
 | `--host` | — | Ultimate II+ IP address |
 | `--port` | `6400` | Target UDP port |
 | `--ntsc` | off | Use NTSC 60 Hz timing |
-| `--mode` | `all` | Scene: `all`, `lissajous`, `lorenz`, `bohr`, `solar` |
+| `--mode` | `all` | Scene: `all`, `lissajous`, `lorenz`, `bohr`, `solar`, `maxwell` *(Python)* |
 | `--seconds` | `12.0` | Seconds per scene in `--mode all` |
 | `--no-sound` | off | Disable SID harmonic sonification |
 | `--dry-run` | off | Simulate without sending UDP |

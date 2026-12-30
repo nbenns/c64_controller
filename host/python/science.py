@@ -54,7 +54,143 @@ SPR_DOT_SM = 0x11   # crisp 4x4 phosphor trail dot
 SPR_SUN = 0x12      # radiant 11x11 nucleus / sun
 SPR_PHOTON = 0x13   # spark diamond (photon / comet)
 
-MODES = ("lissajous", "lorenz", "bohr", "solar")
+MODES = ("lissajous", "lorenz", "bohr", "solar", "maxwell")
+
+
+def _maxwell_proj(z: float, e: float, b: float) -> tuple[float, float]:
+    return 46.0 + z * 0.96 - b * 0.58, 76.0 - e * 0.95 + b * 0.48 - z * 0.02
+
+
+def build_maxwell_backdrop() -> C64BitmapFrame:
+    """Bold 8x8 C64-font 3D electromagnetic wave & all 4 Maxwell equations (zero smear)."""
+    from host.python.dashboard import FONT_8X8
+
+    font = dict(FONT_8X8)
+    font["("] = (0x0C, 0x18, 0x30, 0x30, 0x30, 0x18, 0x0C, 0x00)
+    font[")"] = (0x30, 0x18, 0x0C, 0x0C, 0x0C, 0x18, 0x30, 0x00)
+    bitmap = bytearray(8000)
+    screen = bytearray([0x10] * 1000)
+    prio = bytearray(1000)
+
+    def set_px(x: float, y: float, fg: int | None = None, p: int = 1) -> None:
+        xi, yi = int(round(x)), int(round(y))
+        if 0 <= xi < 320 and 0 <= yi < 200:
+            cx, cy = xi // 8, yi // 8
+            idx = cy * 40 + cx
+            bitmap[idx * 8 + (yi & 7)] |= 0x80 >> (xi & 7)
+            if fg is not None and p >= prio[idx]:
+                screen[idx] = (fg & 0x0F) << 4
+                prio[idx] = p
+
+    def draw_line(x0: float, y0: float, x1: float, y1: float, fg: int, p: int = 1, dashed: bool = False, thick: bool = False) -> None:
+        ix0, iy0, ix1, iy1 = int(round(x0)), int(round(y0)), int(round(x1)), int(round(y1))
+        dx, dy = abs(ix1 - ix0), -abs(iy1 - iy0)
+        sx = 1 if ix0 < ix1 else -1
+        sy = 1 if iy0 < iy1 else -1
+        err = dx + dy
+        step = 0
+        while True:
+            if not dashed or (step % 4 < 2):
+                set_px(ix0, iy0, fg, p)
+                if thick:
+                    set_px(ix0, iy0 + 1, fg, p)
+            if ix0 == ix1 and iy0 == iy1:
+                break
+            e2 = 2 * err
+            if e2 >= dy:
+                err += dy
+                ix0 += sx
+            if e2 <= dx:
+                err += dx
+                iy0 += sy
+            step += 1
+
+    def draw_arrow(x0: float, y0: float, x1: float, y1: float, fg: int, p: int = 5, size: float = 4.0) -> None:
+        draw_line(x0, y0, x1, y1, fg, p)
+        ang = math.atan2(y1 - y0, x1 - x0)
+        draw_line(x1, y1, x1 - size * math.cos(ang - 0.55), y1 - size * math.sin(ang - 0.55), fg, p)
+        draw_line(x1, y1, x1 - size * math.cos(ang + 0.55), y1 - size * math.sin(ang + 0.55), fg, p)
+
+    def draw_text8(col: int, row: int, text: str, fg: int = 1) -> None:
+        for i, ch in enumerate(text):
+            c = col + i
+            if 0 <= c < 40 and 0 <= row < 25:
+                idx = row * 40 + c
+                bitmap[idx * 8 : idx * 8 + 8] = bytes(font.get(ch.upper(), font[" "]))
+                screen[idx] = (fg & 0x0F) << 4
+                prio[idx] = 10
+
+    e_amp, b_amp = 40.0, 38.0
+    k = math.tau * 2.0 / 220.0
+    for z in range(0, 225, 27):
+        p0, p1 = _maxwell_proj(z, 0, -b_amp), _maxwell_proj(z, 0, b_amp)
+        draw_line(p0[0], p0[1], p1[0], p1[1], 11, p=1, dashed=True)
+    for b in (-b_amp, 0, b_amp):
+        p0, p1 = _maxwell_proj(0, 0, b), _maxwell_proj(220, 0, b)
+        draw_line(p0[0], p0[1], p1[0], p1[1], 11, p=1, dashed=True)
+
+    ps, pe = _maxwell_proj(-12, 0, 0), _maxwell_proj(242, 0, 0)
+    draw_arrow(ps[0], ps[1], pe[0], pe[1], 1, p=6, size=5)
+
+    for z in range(5, 218, 9):
+        bv = b_amp * math.sin(k * z)
+        if abs(bv) > 4:
+            p0, p1 = _maxwell_proj(z, 0, 0), _maxwell_proj(z, 0, bv)
+            draw_line(p0[0], p0[1], p1[0], p1[1], 8, p=4)
+            if abs(bv) > 20:
+                draw_arrow(p0[0], p0[1], p1[0], p1[1], 7, p=5, size=3)
+    prev = None
+    for z in range(0, 221):
+        p = _maxwell_proj(z, 0, b_amp * math.sin(k * z))
+        if prev is not None:
+            draw_line(prev[0], prev[1], p[0], p[1], 7, p=7, thick=True)
+        prev = p
+
+    for z in range(5, 218, 9):
+        ev = e_amp * math.sin(k * z)
+        if abs(ev) > 4:
+            p0, p1 = _maxwell_proj(z, 0, 0), _maxwell_proj(z, ev, 0)
+            draw_line(p0[0], p0[1], p1[0], p1[1], 14, p=3)
+            if abs(ev) > 22:
+                draw_arrow(p0[0], p0[1], p1[0], p1[1], 3, p=5, size=3)
+    prev = None
+    for z in range(0, 221):
+        p = _maxwell_proj(z, e_amp * math.sin(k * z), 0)
+        if prev is not None:
+            draw_line(prev[0], prev[1], p[0], p[1], 3, p=7, thick=True)
+        prev = p
+
+    ox, oy = _maxwell_proj(0, 0, 0)
+    te, tb = _maxwell_proj(0, 50, 0), _maxwell_proj(0, 0, 50)
+    draw_arrow(ox, oy, te[0], te[1], 3, p=8, size=5)
+    draw_arrow(ox, oy, tb[0], tb[1], 7, p=8, size=5)
+    draw_text8(4, 2, "E", 3)
+    draw_text8(1, 13, "B", 7)
+    draw_text8(35, 10, "S", 1)
+
+    c1, c2 = _maxwell_proj(27.5, 0, 0), _maxwell_proj(137.5, 0, 0)
+    bx0, bx1 = int(round(c1[0])), int(round(c2[0]))
+    draw_line(bx0, 126, bx0, 134, 13, p=8)
+    draw_line(bx1, 126, bx1, 134, 13, p=8)
+    draw_line(bx0, 130, bx1, 130, 13, p=8)
+    draw_text8(10, 17, "LAMBDA = C/F", 13)
+
+    draw_text8(0, 0, "MAXWELL EM WAVE", 1)
+    draw_text8(22, 0, "C=1/SQRT(M0*E0)", 13)
+    for x in range(320):
+        set_px(x, 12, 11, p=9)
+        set_px(x, 148, 11, p=9)
+
+    draw_text8(0, 19, "DIV E = RHO/E0", 3)
+    draw_text8(27, 19, "GAUSS", 12)
+    draw_text8(0, 20, "DIV B = 0", 7)
+    draw_text8(27, 20, "NO MONOPOLE", 12)
+    draw_text8(0, 21, "CURL E = -DB/DT", 14)
+    draw_text8(27, 21, "FARADAY", 12)
+    draw_text8(0, 22, "CURL B = M0(J+E0*DE/DT)", 13)
+    draw_text8(27, 22, "AMPERE-MAXW", 12)
+    draw_text8(0, 24, "E=CYAN   B=YELLOW   S=E X B (WHITE)", 15)
+    return C64BitmapFrame(mode="hires", bitmap=bytes(bitmap), screen=bytes(screen), color_ram=None, bg_color=0)
 
 FONT_3X5: dict[str, list[str]] = {
     "A": ["010", "101", "111", "101", "101"], "B": ["110", "101", "110", "101", "110"],
@@ -235,6 +371,9 @@ def build_backdrop(mode: str) -> C64BitmapFrame:
                 attrs[r][c] = 0x70
         return _img_to_hires(img, attrs)
 
+    if mode == "maxwell":
+        return build_maxwell_backdrop()
+
     # solar
     img, draw, attrs = _base_canvas("KEPLERIAN SOLAR ORRERY", "T^2 PROPORTIONAL A^3", "SOL-SYS", accent=0x7)
     cx, cy = 160, 99
@@ -361,6 +500,23 @@ class ScienceEngine:
                 r[0], r[1], r[4], r[5], r[6] = ps & 0xFF, ps >> 8, 0x11, 0x01, 0x63
                 r[24] = 0x0B
 
+        elif mode == "maxwell":
+            # Glowing photon, E-field crest, and B-field crest riding along the wave at 60 fps!
+            k = math.tau * 2.0 / 220.0
+            z = (f * 2.2) % 220.0
+            ev = 40.0 * math.sin(k * z)
+            bv = 38.0 * math.sin(k * z)
+            px_s, py_s = _maxwell_proj(z, 0, 0)
+            px_e, py_e = _maxwell_proj(z, ev, 0)
+            px_b, py_b = _maxwell_proj(z, 0, bv)
+            _spr(sprites, px_e, py_e, SPR_DOT_LG, 3, half=3)
+            _spr(sprites, px_b, py_b, SPR_DOT_LG, 7, half=3)
+            _spr(sprites, px_s, py_s, SPR_PHOTON, 1 if (f & 4) else 13, half=3)
+            # Gentle harmonic carrier tone reflecting |E| field amplitude
+            sf = f2s(261.63 + 180.0 * abs(math.sin(k * z)))
+            r[0], r[1], r[4], r[5], r[6] = sf & 0xFF, sf >> 8, 0x11, 0x06, 0x74
+            r[24] = 0x08
+
         else:  # solar orrery
             cx, cy = 160.0, 99.0
             _spr(sprites, cx, cy, SPR_SUN, 7 if (f & 8) else 8, SPR_FLAG_DBL_X | SPR_FLAG_DBL_Y, half=10)
@@ -391,7 +547,7 @@ class ScienceEngine:
 
 
 def run_self_tests() -> None:
-    print("[science-test] Verifying all 4 science/math modes, sprites & RK4 math...")
+    print(f"[science-test] Verifying all {len(MODES)} science/math modes, sprites & RK4 math...")
     sbank = build_sprites()
     assert len(sbank) == 4 and all(len(s) == 64 for _, s in sbank)
     eng = ScienceEngine(ntsc=True)
@@ -410,7 +566,7 @@ def main() -> None:
     parser.add_argument("--host", default="192.168.1.64", help="Ultimate II+ IP address")
     parser.add_argument("--port", type=int, default=6400, help="Target UDP port")
     parser.add_argument("--ntsc", action="store_true", help="Use NTSC 60 Hz timing")
-    parser.add_argument("--mode", choices=["all", *MODES], default="all", help="Single scene or cycle all 4")
+    parser.add_argument("--mode", choices=["all", *MODES], default="all", help="Single scene or cycle all 5")
     parser.add_argument("--seconds", type=float, default=12.0, help="Seconds per scene in --mode all")
     parser.add_argument("--no-sound", action="store_true", help="Disable SID harmonic sonification")
     parser.add_argument("--dry-run", action="store_true", help="Simulate without sending UDP")
