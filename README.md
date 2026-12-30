@@ -382,11 +382,11 @@ python3 -m host.python.cyberpunk --host <C64_IP> --ntsc            # 18s skyline
 python3 -m host.python.cyberpunk --host <C64_IP> --ntsc --duration 0 --hold
 ```
 
-#### `host/python/fire.py` — Neighbor-Averaged Per-Cell Fire Effect
-Classic 4-neighbor averaged demoscene fire seeding the hottest heat (`15` = white) at the bottom row and averaging upward straight into **Color RAM (`$D800`)** over solid `$A0` ROM block characters (`$D018 = $C4`) via **`MEM_NIBBLE` (`0x0A`, 412 B/frame)** — zero horizontal bands! Includes crackling fireplace SID audio and interactive controls (`Up`/`Down` heat, `Left`/`Right` wind, `Fire`/`SPACE` cycles `fire`/`plasma`/`arcane`/`venom`/`crimson`).
+#### `host/python/fire.py` — Denthor/Asphyxia #19 Flame Effect
+Implements **Denthor/Asphyxia VGA Trainer #19** faithfully: full `0..255` precision heat buffer, random hot/cold coals on the bottom seed rows, classic 4-neighbor average directly underneath (`(1+2+3+4) >> 2`), and the classic **`black → blue → red → orange → yellow → white`** palette mapped straight into full-screen **40×25 Color RAM (`$D800`)** over solid `$A0` ROM blocks via two 250-pair **`MEM_NIBBLE` (`0x0A`, 512 B/frame)** chunks! Interactive controls: `Up`/`Down` heat, `Left`/`Right` wind, `Fire`/`SPACE` cycles `denthor`/`fire`/`plasma`/`arcane`/`venom`.
 ```bash
 python3 -m host.python.fire --host <C64_IP> --ntsc
-python3 -m host.python.fire --host <C64_IP> --ntsc --palette plasma
+python3 -m host.python.fire --host <C64_IP> --ntsc --palette denthor
 ```
 
 #### `host/python/news_feed.py` — Live Conflict & World News Feed Terminal

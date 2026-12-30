@@ -1,4 +1,4 @@
-//! Rust equivalent of `host/python/fire.py` — neighbor-averaged per-cell Color RAM fire.
+//! Rust equivalent of `host/python/fire.py` — Denthor/Asphyxia VGA Trainer #19 flame effect.
 
 use std::time::{Duration, Instant};
 
@@ -9,31 +9,29 @@ use c64_host::{
 };
 
 const SCR_ADDR: u16 = 0x3000;
-const D018_ROM: u8 = 0xC4; // screen $3000, built-in C64 ROM charset ($A0 = solid 8x8 block!)
+const D018_ROM: u8 = 0xC4;
 const COLOR_RAM_ADDR: u16 = 0xD800;
 const GRID_W: usize = 40;
-const FIRE_TOP: usize = 5;
-const FIRE_ROWS: usize = 20;
+const FIRE_ROWS: usize = 25;
 const SIM_H: usize = FIRE_ROWS + 2;
 
 const PALETTES: [(&str, [u8; 16]); 5] = [
+    ("denthor", [0, 0, 6, 6, 2, 2, 2, 8, 8, 8, 7, 7, 7, 1, 1, 1]),
     ("fire",    [0, 0, 0, 9, 9, 2, 2, 2, 8, 8, 8, 7, 7, 7, 1, 1]),
-    ("plasma",  [0, 0, 0, 6, 6, 6, 14, 14, 14, 3, 3, 3, 13, 1, 1, 1]),
-    ("arcane",  [0, 0, 0, 6, 4, 4, 4, 10, 10, 10, 7, 7, 7, 1, 1, 1]),
-    ("venom",   [0, 0, 0, 11, 5, 5, 5, 13, 13, 13, 7, 7, 7, 1, 1, 1]),
-    ("crimson", [0, 0, 0, 11, 2, 2, 2, 2, 10, 10, 10, 8, 7, 7, 1, 1]),
+    ("plasma",  [0, 0, 6, 6, 6, 14, 14, 14, 3, 3, 3, 13, 13, 1, 1, 1]),
+    ("arcane",  [0, 0, 6, 4, 4, 4, 10, 10, 10, 7, 7, 7, 1, 1, 1, 1]),
+    ("venom",   [0, 0, 11, 5, 5, 5, 13, 13, 13, 7, 7, 7, 1, 1, 1, 1]),
 ];
 
 fn step_fire(grid: &mut [u8], rng: &mut Rng, intensity: i32, wind: i32) {
-    let base = (SIM_H - 1) * GRID_W;
-    let below = (SIM_H - 2) * GRID_W;
+    let r1_s = (SIM_H - 2) * GRID_W;
+    let r2_s = (SIM_H - 1) * GRID_W;
+    let hot_prob = 0.58 * (intensity as f64 / 15.0);
     for x in 0..GRID_W {
-        let edge = ((x as f64 - 19.5).abs() / 20.0).powf(2.6);
-        let cap = (intensity as f64 - edge * 4.5).round().clamp(0.0, 15.0) as u8;
-        let spark = if rng.next_f64() < 0.28 { (rng.next_u64() & 3) as u8 } else { 0 };
-        let v = cap.saturating_sub(spark);
-        grid[base + x] = v;
-        grid[below + x] = v;
+        let edge = ((x as f64 - 19.5).abs() / 20.0).powi(3);
+        let p = hot_prob * (1.0 - 0.35 * edge);
+        grid[r1_s + x] = if rng.next_f64() < p { rng.range_i32(200, 255) as u8 } else { rng.range_i32(0, 24) as u8 };
+        grid[r2_s + x] = if rng.next_f64() < p { rng.range_i32(200, 255) as u8 } else { rng.range_i32(0, 24) as u8 };
     }
     for y in 0..(SIM_H - 2) {
         let row = y * GRID_W;
@@ -43,10 +41,8 @@ fn step_fire(grid: &mut [u8], rng: &mut Rng, intensity: i32, wind: i32) {
             let xl = (x as i32 - 1 - wind).rem_euclid(GRID_W as i32) as usize;
             let xc = (x as i32 - wind).rem_euclid(GRID_W as i32) as usize;
             let xr = (x as i32 + 1 - wind).rem_euclid(GRID_W as i32) as usize;
-            let avg = (grid[r1 + xl] as u16 + grid[r1 + xc] as u16 + grid[r1 + xr] as u16 + grid[r2 + xc] as u16) / 4;
-            let mut cool = if rng.next_f64() < 0.30 { 1u16 } else { 0 };
-            if y < 6 && rng.next_f64() < 0.35 { cool += 1; }
-            grid[row + x] = avg.saturating_sub(cool) as u8;
+            let avg = (grid[r1 + xl] as u16 + grid[r1 + xc] as u16 + grid[r1 + xr] as u16 + grid[r2 + xc] as u16) >> 2;
+            grid[row + x] = avg.saturating_sub(5) as u8;
         }
     }
 }
@@ -74,17 +70,17 @@ fn main() {
     let dry_run = has_flag(&args, "--dry-run");
     let no_sound = has_flag(&args, "--no-sound");
     let dur: f64 = parse_flag_value(&args, "--duration").and_then(|v| v.parse().ok()).unwrap_or(0.0);
-    let pal_name = parse_flag_value(&args, "--palette").unwrap_or_else(|| "fire".into());
+    let pal_name = parse_flag_value(&args, "--palette").unwrap_or_else(|| "denthor".into());
     let mut pi = PALETTES.iter().position(|(n, _)| *n == pal_name).unwrap_or(0);
 
     let mut grid = [0u8; GRID_W * SIM_H];
-    let mut rng = Rng::new(1982);
+    let mut rng = Rng::new(1994);
     let (mut intensity, mut wind) = (15i32, 0i32);
-    for _ in 0..36 { step_fire(&mut grid, &mut rng, intensity, wind); }
+    for _ in 0..45 { step_fire(&mut grid, &mut rng, intensity, wind); }
 
     let mut session = C64Session::connect(&host, port, 6400, dry_run, true).unwrap().with_ntsc(ntsc);
     session.enable_input(&host, port, 3);
-    let mut buf = [0u8; 640];
+    let mut buf = [0u8; 700];
     let seq = session.next_seq();
     let mut w = PacketWriter::new(&mut buf, seq).unwrap();
     let _ = w.mem_rle(SCR_ADDR, &[0xA0u8; 1000])
@@ -96,7 +92,7 @@ fn main() {
     let _ = session.send_raw(&pkt);
     if !dry_run { std::thread::sleep(Duration::from_millis(60)); }
 
-    println!("[c64-fire] Live on {host}:{port} (palette={}; Up/Down=heat, L/R=wind, Fire=palette)", PALETTES[pi].0);
+    println!("[c64-fire] Denthor #19 live on {host}:{port} (palette={}; Up/Down=heat, L/R=wind, Fire=palette)", PALETTES[pi].0);
     let mut prev_fire = false;
     let mut mapped = [0u8; GRID_W * FIRE_ROWS];
     let t0 = Instant::now();
@@ -115,11 +111,11 @@ fn main() {
         }
         step_fire(&mut grid, &mut rng, intensity, wind);
         let lut = &PALETTES[pi].1;
-        for i in 0..mapped.len() { mapped[i] = lut[grid[i] as usize]; }
+        for i in 0..mapped.len() { mapped[i] = lut[(grid[i] >> 4) as usize]; }
         let seq = session.next_seq();
         let mut w = PacketWriter::new(&mut buf, seq).unwrap();
-        let _ = w.mem_nibble(COLOR_RAM_ADDR + (FIRE_TOP * 40) as u16, &mapped[..400])
-            .and_then(|w| w.mem_nibble(COLOR_RAM_ADDR + ((FIRE_TOP + 10) * 40) as u16, &mapped[400..800]));
+        let _ = w.mem_nibble(COLOR_RAM_ADDR, &mapped[..500])
+            .and_then(|w| w.mem_nibble(COLOR_RAM_ADDR + 500, &mapped[500..1000]));
         if !no_sound { let _ = w.sid_frame(&crackle_sid(&mut rng, ntsc, intensity)); }
         let pkt = w.as_bytes().to_vec();
         let _ = session.send_raw(&pkt);
