@@ -75,6 +75,13 @@ start:
         sta ZP_ACK_PEND
         sta ZP_REU_ON
         sta ZP_VBLANK_CNT
+        sta ZP_INP_INT
+        sta ZP_INP_PEND
+        sta ZP_INP_SEQ
+        sta ZP_INP_HB
+        sta ZP_INP_LAST_VB
+        lda #$FF
+        sta ZP_TX_SOCK          ; no dedicated TX socket open yet
         lda #DIGI_RING_START
         sta ZP_DIGI_TAIL_HI
         sta ZP_DIGI_HEAD_HI
@@ -539,6 +546,10 @@ not_chunk_ack:
         bne not_chunk_reu
         jmp chunk_reu_play
 not_chunk_reu:
+        cmp #$0E
+        bne not_chunk_input_sub
+        jmp chunk_input_sub
+not_chunk_input_sub:
 read_finish:
         jsr uci_drain_and_ack
         jsr status_is_ok
@@ -554,12 +565,19 @@ main_got_ok:
         sta ZP_BURST
         jsr display_status_row4
 read_check_ack:
+        lda ZP_INP_PEND
+        beq read_no_inp_sub
+        lda #$00
+        sta ZP_INP_PEND
+        jsr input_apply_sub
+read_no_inp_sub:
         lda ZP_ACK_PEND
         beq read_no_ack
         lda #$00
         sta ZP_ACK_PEND
         jsr send_ack
 read_no_ack:
+        jsr input_poll_and_send
         jmp main_loop
 
 ; Read next byte straight from UCI $DF1E (handles Data More blocks).
@@ -614,6 +632,7 @@ pkt_read_ok:
         rts
 
 .include "chunks.inc"
+.include "input.inc"
 .include "reu.inc"
 .include "uci.inc"
 .include "diag.inc"

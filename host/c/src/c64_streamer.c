@@ -22,6 +22,8 @@
 struct c64_streamer {
     int sock;
     struct sockaddr_in target_addr;
+    int has_input;
+    c64_input_state_t last_input;
 };
 
 static int packet_end_offset(const uint8_t *buf, size_t max_len, size_t *out_offset) {
@@ -99,6 +101,9 @@ static int packet_end_offset(const uint8_t *buf, size_t max_len, size_t *out_off
         } else if (cid == C64_CHUNK_REU_PLAY) {
             if (offset + 2 > max_len) return -1;
             offset += 2;
+        } else if (cid == C64_CHUNK_INPUT_SUB) {
+            if (offset + 8 > max_len) return -1;
+            offset += 8;
         } else {
             return -1; /* Unknown chunk */
         }
@@ -381,6 +386,30 @@ int c64_packet_add_reu_play(uint8_t *buf, size_t max_len, uint8_t cmd) {
     return c64_writer_add_reu_play(&w, cmd);
 }
 
+int c64_writer_add_input_sub(c64_packet_writer_t *w, const uint8_t ip[4], uint16_t port, uint8_t interval) {
+    size_t off;
+    if (!w || !w->buf || !ip) return -1;
+    off = w->len;
+    if (off + 8 > w->max_len) return -1;
+    w->buf[off + 0] = C64_CHUNK_INPUT_SUB;
+    w->buf[off + 1] = ip[0];
+    w->buf[off + 2] = ip[1];
+    w->buf[off + 3] = ip[2];
+    w->buf[off + 4] = ip[3];
+    w->buf[off + 5] = (uint8_t)(port & 0xFF);
+    w->buf[off + 6] = (uint8_t)((port >> 8) & 0xFF);
+    w->buf[off + 7] = interval;
+    w->buf[3] = (uint8_t)(w->buf[3] + 1);
+    w->len = off + 8;
+    return (int)w->len;
+}
+
+int c64_packet_add_input_sub(uint8_t *buf, size_t max_len, const uint8_t ip[4], uint16_t port, uint8_t interval) {
+    c64_packet_writer_t w;
+    if (writer_from_buf(&w, buf, max_len) != 0) return -1;
+    return c64_writer_add_input_sub(&w, ip, port, interval);
+}
+
 c64_streamer_t* c64_streamer_create_ex(const char *host, uint16_t port, uint16_t local_port) {
     c64_streamer_t *st;
     if (!host) return NULL;
@@ -544,12 +573,27 @@ int c64_streamer_poll_replies(c64_streamer_t *streamer, uint16_t *hello_port, ui
         } else if (n == 2 && data[0] == C64_ACK_MAGIC) {
             if (ack_token) *ack_token = data[1];
             flags |= C64_REPLY_ACK;
+        } else if (n == 13 && data[0] == C64_INPUT_MAGIC) {
+            streamer->last_input.seq = data[1];
+            streamer->last_input.joy2 = data[2];
+            streamer->last_input.joy1 = data[3];
+            memcpy(streamer->last_input.keys, &data[4], 8);
+            streamer->last_input.flags = data[12];
+            streamer->has_input = 1;
+            flags |= C64_REPLY_INPUT;
         }
     }
     if (flags & C64_REPLY_HELLO) {
         streamer->target_addr.sin_port = htons(last_port);
     }
     return flags;
+}
+
+int c64_streamer_get_last_input(c64_streamer_t *streamer, c64_input_state_t *out) {
+    if (!streamer || !out || !streamer->has_input) return 0;
+    *out = streamer->last_input;
+    streamer->has_input = 0;
+    return 1;
 }
 
 int c64_streamer_poll_hello(c64_streamer_t *streamer, uint16_t *port) {

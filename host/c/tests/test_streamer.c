@@ -188,13 +188,33 @@ int main(void) {
     const uint8_t ack_pkt[2] = { C64_ACK_MAGIC, 0x5A };
     assert(sendto(tx, hello, strlen(hello), 0, (struct sockaddr *)&dst, sizeof(dst)) == (ssize_t)strlen(hello));
     assert(sendto(tx, ack_pkt, 2, 0, (struct sockaddr *)&dst, sizeof(dst)) == 2);
+    const uint8_t inp_pkt[13] = {
+        C64_INPUT_MAGIC, 0x07, C64_JOY_UP | C64_JOY_FIRE, C64_JOY_LEFT,
+        0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x00
+    };
+    assert(sendto(tx, inp_pkt, 13, 0, (struct sockaddr *)&dst, sizeof(dst)) == 13);
     usleep(5000);
     uint16_t hport = 0;
     uint8_t atok = 0;
     int flags = c64_streamer_poll_replies(st, &hport, &atok);
-    assert(flags == (C64_REPLY_HELLO | C64_REPLY_ACK));
+    assert(flags == (C64_REPLY_HELLO | C64_REPLY_ACK | C64_REPLY_INPUT));
     assert(hport != 0 && atok == 0x5A);
+    c64_input_state_t ist;
+    assert(c64_streamer_get_last_input(st, &ist) == 1);
+    assert(ist.seq == 0x07 && ist.joy2 == (C64_JOY_UP | C64_JOY_FIRE) && ist.joy1 == C64_JOY_LEFT);
+    assert(ist.keys[0] == 0x01 && ist.keys[7] == 0x80);
+    assert(c64_streamer_get_last_input(st, &ist) == 0);
     assert(c64_streamer_poll_replies(st, &hport, &atok) == 0);
+
+    /* Verify INPUT_SUB (0x0E) serialization */
+    uint8_t ip4[4] = {10, 0, 0, 234};
+    uint8_t sub_buf[32];
+    int sub_len = c64_packet_init(sub_buf, sizeof(sub_buf), 0x13);
+    assert(sub_len == 4);
+    sub_len = c64_packet_add_input_sub(sub_buf, sizeof(sub_buf), ip4, 6400, 1);
+    assert(sub_len == 12);
+    assert(sub_buf[4] == C64_CHUNK_INPUT_SUB && sub_buf[5] == 10 && sub_buf[8] == 234);
+    assert(sub_buf[9] == 0x00 && sub_buf[10] == 0x19 && sub_buf[11] == 1);
     close(tx);
     c64_streamer_destroy(st);
 

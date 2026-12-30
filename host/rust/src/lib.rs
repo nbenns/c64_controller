@@ -10,12 +10,14 @@ use std::ptr;
 use std::time::Duration;
 
 pub use ffi::{
-    C64RasterEntry, C64SparseEntry, C64SpriteEntry, C64_ACK_MAGIC, C64_CHUNK_ACK_REQ,
-    C64_CHUNK_DIGI_PCM, C64_CHUNK_FLIP, C64_CHUNK_MEM_NIBBLE, C64_CHUNK_MEM_RLE,
-    C64_CHUNK_MEM_SPARSE, C64_CHUNK_MEM_WRITE, C64_CHUNK_MEM_XOR_RLE, C64_CHUNK_PING,
-    C64_CHUNK_RASTER_LIST, C64_CHUNK_REU_PLAY, C64_CHUNK_SID_FRAME, C64_CHUNK_SPRITE_LIST,
-    C64_PROTO_MAGIC, C64_PROTO_VERSION, C64_REPLY_ACK, C64_REPLY_HELLO, C64_SPR_FLAG_DBL_X,
-    C64_SPR_FLAG_DBL_Y, C64_SPR_FLAG_MC, C64_SPR_FLAG_PRIO, C64_SPR_FLAG_X_MSB,
+    C64InputState, C64RasterEntry, C64SparseEntry, C64SpriteEntry, C64_ACK_MAGIC,
+    C64_CHUNK_ACK_REQ, C64_CHUNK_DIGI_PCM, C64_CHUNK_FLIP, C64_CHUNK_INPUT_SUB,
+    C64_CHUNK_MEM_NIBBLE, C64_CHUNK_MEM_RLE, C64_CHUNK_MEM_SPARSE, C64_CHUNK_MEM_WRITE,
+    C64_CHUNK_MEM_XOR_RLE, C64_CHUNK_PING, C64_CHUNK_RASTER_LIST, C64_CHUNK_REU_PLAY,
+    C64_CHUNK_SID_FRAME, C64_CHUNK_SPRITE_LIST, C64_INPUT_MAGIC, C64_JOY_DOWN, C64_JOY_FIRE,
+    C64_JOY_LEFT, C64_JOY_RIGHT, C64_JOY_UP, C64_PROTO_MAGIC, C64_PROTO_VERSION, C64_REPLY_ACK,
+    C64_REPLY_HELLO, C64_REPLY_INPUT, C64_SPR_FLAG_DBL_X, C64_SPR_FLAG_DBL_Y, C64_SPR_FLAG_MC,
+    C64_SPR_FLAG_PRIO, C64_SPR_FLAG_X_MSB,
 };
 
 pub const SID_CLOCK_PAL: f64 = 985_248.0;
@@ -166,6 +168,11 @@ impl<'a> PacketWriter<'a> {
         check(unsafe { ffi::c64_writer_add_reu_play(&mut self.raw, cmd) })?;
         Ok(self)
     }
+
+    pub fn input_sub(&mut self, ip: [u8; 4], port: u16, interval: u8) -> Result<&mut Self, &'static str> {
+        check(unsafe { ffi::c64_writer_add_input_sub(&mut self.raw, ip.as_ptr(), port, interval) })?;
+        Ok(self)
+    }
 }
 
 fn check(rc: i32) -> Result<usize, &'static str> {
@@ -252,6 +259,16 @@ impl C64Session {
         let hello = if flags & C64_REPLY_HELLO != 0 { Some(hport) } else { None };
         let ack = if flags & C64_REPLY_ACK != 0 { Some(tok) } else { None };
         (hello, ack)
+    }
+
+    pub fn poll_input(&mut self) -> Option<C64InputState> {
+        if self.dry_run || self.handle.is_null() {
+            return None;
+        }
+        self.poll_replies();
+        let mut st = C64InputState::default();
+        let ok = unsafe { ffi::c64_streamer_get_last_input(self.handle, &mut st) };
+        if ok == 1 { Some(st) } else { None }
     }
 
     pub fn sleep_polling(&mut self, dur: Duration) {

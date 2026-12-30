@@ -6,6 +6,7 @@ from host.python.streamer import (
     CHUNK_ACK_REQ,
     CHUNK_DIGI_PCM,
     CHUNK_FLIP,
+    CHUNK_INPUT_SUB,
     CHUNK_MEM_NIBBLE,
     CHUNK_MEM_RLE,
     CHUNK_MEM_SPARSE,
@@ -82,6 +83,8 @@ def decode_packet_chunks(pkt: bytes) -> tuple[int, list[bytes]]:
             size = 2 + pkt[pos + 1] * 3
         elif cid == CHUNK_MEM_NIBBLE:
             size = 4 + pkt[pos + 3]
+        elif cid == CHUNK_INPUT_SUB:
+            size = 8
         else:
             raise ValueError(f"Unknown chunk 0x{cid:02X}")
         if pos + size > len(pkt):

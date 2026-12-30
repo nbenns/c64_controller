@@ -18,6 +18,13 @@ pub const C64_CHUNK_MEM_NIBBLE: u8 = 0x0A;
 pub const C64_CHUNK_MEM_XOR_RLE: u8 = 0x0B;
 pub const C64_CHUNK_ACK_REQ: u8 = 0x0C;
 pub const C64_CHUNK_REU_PLAY: u8 = 0x0D;
+pub const C64_CHUNK_INPUT_SUB: u8 = 0x0E;
+
+pub const C64_JOY_UP: u8 = 0x01;
+pub const C64_JOY_DOWN: u8 = 0x02;
+pub const C64_JOY_LEFT: u8 = 0x04;
+pub const C64_JOY_RIGHT: u8 = 0x08;
+pub const C64_JOY_FIRE: u8 = 0x10;
 
 pub const C64_SPR_FLAG_X_MSB: u8 = 0x01;
 pub const C64_SPR_FLAG_MC: u8 = 0x02;
@@ -26,8 +33,20 @@ pub const C64_SPR_FLAG_DBL_Y: u8 = 0x08;
 pub const C64_SPR_FLAG_PRIO: u8 = 0x10;
 
 pub const C64_ACK_MAGIC: u8 = 0xA6;
+pub const C64_INPUT_MAGIC: u8 = 0xB6;
 pub const C64_REPLY_HELLO: i32 = 0x01;
 pub const C64_REPLY_ACK: i32 = 0x02;
+pub const C64_REPLY_INPUT: i32 = 0x04;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct C64InputState {
+    pub seq: u8,
+    pub joy2: u8,
+    pub joy1: u8,
+    pub keys: [u8; 8],
+    pub flags: u8,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +100,7 @@ extern "C" {
     pub fn c64_writer_add_mem_xor_rle(w: *mut C64PacketWriter, addr: u16, enc_len: u16, data: *const u8) -> i32;
     pub fn c64_writer_add_ack_req(w: *mut C64PacketWriter, token: u8) -> i32;
     pub fn c64_writer_add_reu_play(w: *mut C64PacketWriter, cmd: u8) -> i32;
+    pub fn c64_writer_add_input_sub(w: *mut C64PacketWriter, ip: *const u8, port: u16, interval: u8) -> i32;
 
     pub fn c64_rle_encode(src: *const u8, src_len: usize, dst: *mut u8, dst_max: usize) -> i32;
     pub fn c64_pack_u8_to_digi4(
@@ -99,4 +119,5 @@ extern "C" {
         hello_port: *mut u16,
         ack_token: *mut u8,
     ) -> i32;
+    pub fn c64_streamer_get_last_input(streamer: *mut C64Streamer, out: *mut C64InputState) -> i32;
 }

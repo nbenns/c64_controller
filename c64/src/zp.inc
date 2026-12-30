@@ -1,5 +1,5 @@
 ; ----------------------------------------------------------------------------
-; Zero Page Allocations ($02-$42, $F0-$F9; $FB-$FE kept free)
+; Zero Page Allocations ($02-$64, $F0-$F9; $FB-$FE kept free)
 ; ----------------------------------------------------------------------------
 ZP_CMD_LEN      = $02
 ZP_STAT_LO      = $04
@@ -62,6 +62,16 @@ ZP_REU_FRAME_L  = $3F   ; REU byte addr of current frame (u24 LE, step $002800)
 ZP_REU_FRAME_M  = $40
 ZP_REU_FRAME_H  = $41
 ZP_VBLANK_CNT   = $42   ; incremented every irq_vblank (REU pacing)
+ZP_TX_SOCK      = $43   ; dedicated OPEN_UDP TX socket ($FF = closed) for ACK/INPUT
+ZP_INP_INT      = $44   ; INPUT_SUB min vblank interval (0 = disabled)
+ZP_INP_LAST_VB  = $45   ; last vblank when input was polled
+ZP_INP_SEQ      = $46   ; rolling upstream INPUT_STATE sequence byte
+ZP_INP_HB       = $47   ; heartbeat countdown (vblank polls until keepalive TX)
+ZP_INP_PEND     = $48   ; 1 when INPUT_SUB staged in ZP_INP_CFG awaiting idle apply
+ZP_INP_TMP      = $49   ; temp index during dotted-quad formatting
+ZP_INP_CFG      = $4A   ; 7 B staged INPUT_SUB ($4A-$50): ip0..3, port_lo/hi, interval
+ZP_INP_CUR      = $51   ; 10 B current scan ($51-$5A): joy2, joy1, keys[0..7]
+ZP_INP_PREV     = $5B   ; 10 B last sent scan ($5B-$64)
 
 ZP_SRC_LO       = $F0
 ZP_SRC_HI       = $F1

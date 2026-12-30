@@ -17,14 +17,19 @@ from host.python.protocol import (  # noqa: F401
     CHUNK_MEM_RLE, CHUNK_MEM_SPARSE, CHUNK_MEM_WRITE, CHUNK_MEM_XOR_RLE,
     CHUNK_PING, CHUNK_RASTER_LIST, CHUNK_REU_PLAY, CHUNK_SID_FRAME,
     CHUNK_SPRITE_LIST, DIGI_RATE_NTSC, DIGI_RATE_PAL, HELLO_MAGIC, MAGIC,
+    CHUNK_ACK_REQ, CHUNK_DIGI_PCM, CHUNK_FLIP, CHUNK_INPUT_SUB,
+    CHUNK_MEM_NIBBLE, CHUNK_MEM_RLE, CHUNK_MEM_SPARSE, CHUNK_MEM_WRITE,
+    CHUNK_MEM_XOR_RLE, CHUNK_PING, CHUNK_RASTER_LIST, CHUNK_REU_PLAY,
+    CHUNK_SID_FRAME, CHUNK_SPRITE_LIST, HELLO_MAGIC, INPUT_MAGIC,
+    JOY_DOWN, JOY_FIRE, JOY_LEFT, JOY_RIGHT, JOY_UP,
     MAX_UCI_PACKET_BYTES, SID_CLOCK_NTSC, SID_CLOCK_PAL, SPR_FLAG_DBL_X,
     SPR_FLAG_DBL_Y, SPR_FLAG_MC, SPR_FLAG_PRIO, SPR_FLAG_X_MSB,
     SPRITE_MAX_COUNT, SPRITE_ORB_PTR, SPRITE_SHAPE_ADDR, SPRITE_TEST_COLORS,
     VERSION, build_packet, c64_lib, chunk_ack_req, chunk_digi_pcm, chunk_flip,
-    chunk_mem_auto, chunk_mem_nibble, chunk_mem_rle, chunk_mem_sparse,
-    chunk_mem_write, chunk_mem_xor_rle, chunk_ping, chunk_raster_list,
-    chunk_reu_play, chunk_sid_frame, chunk_sprite_list, pack_u8_to_digi4,
-    rle_decode, rle_encode,
+    chunk_input_sub, chunk_mem_auto, chunk_mem_nibble, chunk_mem_rle,
+    chunk_mem_sparse, chunk_mem_write, chunk_mem_xor_rle, chunk_ping,
+    chunk_raster_list, chunk_reu_play, chunk_sid_frame, chunk_sprite_list,
+    pack_u8_to_digi4, rle_decode, rle_encode,
 )
 from host.python.transport import UdpClient
 
@@ -387,6 +392,10 @@ def run_unit_tests() -> None:
 
     # Test REU_PLAY serialization
     assert build_packet(18, [chunk_reu_play(2)]) == bytes.fromhex("c60112010d02")
+
+    # Test INPUT_SUB (0x0E) serialization
+    assert build_packet(19, [chunk_input_sub("10.0.0.234", 6400, 1)]) == bytes.fromhex("c60113010e0a0000ea001901")
+    assert build_packet(20, [chunk_input_sub("0.0.0.0", 0, 0)]) == bytes.fromhex("c60114010e00000000000000")
 
     # Test multi-bar copper bar generator (normal & --border-only)
     for border_only in (False, True):

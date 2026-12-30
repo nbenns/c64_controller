@@ -572,6 +572,7 @@ chunk_ack:
         jmp chunk_loop
 
 ; Send 2-byte [0xA6, token] via WRITE_SOCKET ($03 $11 <handle> $A6 <token>)
+; Uses dedicated ZP_TX_SOCK when open (fixes fw 3.16+ OPEN_UDP_LOCAL replies).
 send_ack:
         lda #$05
         sta ZP_CMD_LEN
@@ -579,7 +580,11 @@ send_ack:
         sta CMD_BUF + 0
         lda #$11
         sta CMD_BUF + 1
+        lda ZP_TX_SOCK
+        cmp #$FF
+        bne ack_use_tx
         lda ZP_SOCK
+ack_use_tx:
         sta CMD_BUF + 2
         lda #$A6
         sta CMD_BUF + 3

@@ -224,6 +224,8 @@ class CPU:
             v = self.a - self.read(self.fetch16()); self.c = v >= 0; self.set_nz(v)
         elif op == 0xDD:  # CMP abs,X
             base = self.fetch16(); v = self.a - self.read((base + self.x) & 0xFFFF); self.c = v >= 0; self.set_nz(v)
+        elif op == 0xD9:  # CMP abs,Y
+            base = self.fetch16(); v = self.a - self.read((base + self.y) & 0xFFFF); self.c = v >= 0; self.set_nz(v)
         elif op == 0xE0:  # CPX imm
             v = self.x - self.fetch(); self.c = v >= 0; self.set_nz(v)
         elif op == 0xC0:  # CPY imm
@@ -418,10 +420,28 @@ class UCIModel:
                 self._reply(status=b"81,INVALID PARAMS"); return
             rport = cmd[2] | (cmd[3] << 8)
             host = cmd[4:].rstrip(b"\x00").decode("ascii", "replace")
-            self.socket_open = True
-            self.remote_host = host
-            self.remote_port = rport
-            self._reply(bytes([self.handle]))
+            tx_h = getattr(self, "tx_handle", 0x02)
+            self.tx_open = True
+            self.tx_host = host
+            self.tx_port = rport
+            if not self.socket_open:
+                self.socket_open = True
+                self.remote_host = host
+                self.remote_port = rport
+                self._reply(bytes([self.handle]))
+            else:
+                self._reply(bytes([tx_h]))
+        elif command == 0x09:  # CLOSE_SOCKET
+            if len(cmd) != 3:
+                self._reply(status=b"81,INVALID PARAMS"); return
+            if cmd[2] == getattr(self, "tx_handle", 0x02) and getattr(self, "tx_open", False):
+                self.tx_open = False
+                self._reply()
+            elif cmd[2] == self.handle and self.socket_open:
+                self.socket_open = False
+                self._reply()
+            else:
+                self._reply(status=b"83,SOCKET NOT OPEN")
         elif command == 0x10:  # READ_SOCKET
             if len(cmd) != 5 or cmd[2] != self.handle:
                 self._reply(status=b"81,INVALID PARAMS"); return
@@ -436,10 +456,14 @@ class UCIModel:
             data = struct.pack("<H", len(payload)) + payload[:max_len]
             self._reply(data)
         elif command == 0x11:  # WRITE_SOCKET
-            if len(cmd) < 3 or cmd[2] != self.handle:
+            valid_handles = set()
+            if self.socket_open: valid_handles.add(self.handle)
+            if getattr(self, "tx_open", False): valid_handles.add(getattr(self, "tx_handle", 0x02))
+            if len(cmd) < 3 or cmd[2] not in valid_handles:
                 self._reply(status=b"81,INVALID PARAMS"); return
             payload = bytes(cmd[3:])
             self.sent_datagrams.append(payload)
+            self.last_tx_handle = cmd[2]
             self._reply(struct.pack("<H", len(payload)))
         else:
             self._reply(status=b"21,UNKNOWN COMMAND")
@@ -464,18 +488,25 @@ class IO:
         self.cia1_flag = 0x00
         self.cia2_mask = 0x00
         self.cia2_flag = 0x00
+        self.cia1_pra = 0xFF
+        self.mock_joy2 = 0x00     # active-high pressed bits
+        self.mock_joy1 = 0x00     # active-high pressed bits
+        self.mock_keys = [0] * 8  # active-high key matrix rows 0..7
         self.read_hooks = {
             0xD012: lambda: self.raster_line & 0xFF,
             0xDF1C: self._uci_ctrl_read,
             0xDF1D: lambda: id_byte,
             0xDF1E: self._uci_data,
             0xDF1F: self._uci_status,
+            0xDC00: self._cia1_pra_read,
+            0xDC01: self._cia1_prb_read,
             0xDC0D: self._cia1_icr_read,
             0xDD0D: self._cia2_icr_read,
         }
         self.write_hooks = {
             0xDF1C: self.uci.control_write,
             0xDF1D: self._uci_cmd,
+            0xDC00: lambda v: setattr(self, "cia1_pra", v),
             0xDC0D: self._cia1_icr_write,
             0xDD0D: self._cia2_icr_write,
             0xD020: lambda v: setattr(self, "border", v),
@@ -516,6 +547,16 @@ class IO:
             self.reu_regs[4] = reu_addr & 0xFF
             self.reu_regs[5] = (reu_addr >> 8) & 0xFF
             self.reu_regs[6] = (reu_addr >> 16) & 0xFF
+
+    def _cia1_pra_read(self):
+        return (self.cia1_pra & (~self.mock_joy2 & 0xFF)) & 0xFF
+
+    def _cia1_prb_read(self):
+        val = 0xFF & (~self.mock_joy1 & 0xFF)
+        for row in range(8):
+            if not (self.cia1_pra & (1 << row)):
+                val &= (~self.mock_keys[row] & 0xFF)
+        return val
 
     def _cia1_icr_read(self):
         v = self.cia1_flag | (0x80 if (self.cia1_flag & self.cia1_mask) else 0x00)
@@ -1135,6 +1176,45 @@ def main():
     assert cpu.mem[ZP_REU_ON] == 0 and cpu.mem[ZP_DIGI_ON] == 0 and io.cia2_mask == 0
     assert bytes(cpu.mem[0xD800 : 0xD800 + 1000]) == b"\x01" * 1000
     print("[uci-test] REU_PLAY (0x0D) 'C64M' 2-frame double-buffered movie + audio + loop + stop: PASSED")
+
+    # Verify INPUT_SUB (0x0E) opens dedicated TX socket ($03 $08), streams 13-byte
+    # INPUT_STATE (0xB6) for Joy2/Joy1/Keyboard, routes ACK_REQ through TX socket,
+    # and closes TX socket ($03 $09) on interval=0.
+    from host.python.protocol import chunk_input_sub, INPUT_MAGIC, JOY_UP, JOY_FIRE, JOY_LEFT
+    io.mock_joy2 = JOY_UP | JOY_FIRE
+    io.mock_joy1 = JOY_LEFT
+    io.mock_keys[7] = 0x10  # SPACE (row 7, col 4)
+    sent_before = len(uci.sent_datagrams)
+    io.uci.incoming.append(build_packet(67, [chunk_input_sub("10.0.0.205", 6400, 1), chunk_ack_req(0x7E)]))
+    for _ in range(300000):
+        cpu.step()
+        if len(uci.sent_datagrams) >= sent_before + 1 and uci.state == 0:
+            break
+    # Advance 1 vblank so (ZP_VBLANK_CNT - ZP_INP_LAST_VB) >= interval (1)
+    io.raster_line = 250
+    io.vic["d019"] = io.vic.get("d019", 0) | 0x81
+    for _ in range(200000):
+        cpu.step()
+        if len(uci.sent_datagrams) >= sent_before + 2 and uci.state == 0:
+            break
+    assert getattr(uci, "tx_open", False) and uci.tx_host == "10.0.0.205" and uci.tx_port == 6400, \
+        f"INPUT_SUB did not open expected TX socket: {getattr(uci, 'tx_host', None)}:{getattr(uci, 'tx_port', None)}"
+    new_dgs = uci.sent_datagrams[sent_before:]
+    assert bytes([0xA6, 0x7E]) in new_dgs, f"ACK_REQ reply missing: {new_dgs}"
+    inp_dgs = [d for d in new_dgs if len(d) == 13 and d[0] == INPUT_MAGIC]
+    assert inp_dgs, f"INPUT_STATE (0xB6) datagram missing: {new_dgs}"
+    assert inp_dgs[-1][2] == (JOY_UP | JOY_FIRE) and inp_dgs[-1][3] == JOY_LEFT, f"Joy mismatch: {inp_dgs[-1].hex()}"
+    assert (inp_dgs[-1][4 + 7] & 0x10) == 0x10, f"Keyboard matrix mismatch: {inp_dgs[-1].hex()}"
+    assert uci.last_tx_handle == 0x02, f"Expected TX via dedicated handle 0x02, got {uci.last_tx_handle}"
+    # Disable INPUT_SUB -> closes TX socket ($03 $09)
+    io.uci.incoming.append(build_packet(68, [chunk_input_sub("0.0.0.0", 0, 0)]))
+    for _ in range(200000):
+        cpu.step()
+        if not getattr(uci, "tx_open", True) and uci.state == 0:
+            break
+    assert not uci.tx_open, "INPUT_SUB(interval=0) did not close TX socket"
+    print("[uci-test] INPUT_SUB (0x0E) + INPUT_STATE (0xB6) + TX ACK_REQ + CLOSE_SOCKET: PASSED")
+
     print(f"[uci-test] Executed {cpu.cycles} 6502 cycles against spec-faithful UCI model. ALL PASSED!")
 
     # Older firmware without OPEN_UDP_LOCAL should fall back to OPEN_UDP ($03 $08)

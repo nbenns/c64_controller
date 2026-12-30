@@ -29,6 +29,16 @@ Each chunk begins with a 1-byte `chunk_id` followed by its payload:
 | `0x0B` | `MEM_XOR_RLE` | `addr: u16`, `enc_len: u16`, `data: u8[enc_len]` | PackBits-style RLE XORed in place into RAM at `addr` (skips zero runs in O(1); massive `hires` delta speedup) |
 | `0x0C` | `ACK_REQ` | `token: u8` | After `READ_SOCKET` completes, echo 2-byte UDP reply `[0xA6, token]` via `WRITE_SOCKET` for zero-drop flow control |
 | `0x0D` | `REU_PLAY` | `cmd: u8` | Control REU movie playback from `"C64M"` image at REU `$000000`: `0=stop`, `1=play once`, `2=loop` |
+| `0x0E` | `INPUT_SUB` | `ip: u8[4]`, `port: u16`, `interval: u8` | Subscribe to upstream `INPUT_STATE` (`0xB6`) joystick + keyboard packets via dedicated `OPEN_UDP` TX socket (`ZP_TX_SOCK`); `interval = 0` disables and closes TX socket. Also routes `ACK_REQ` (`0x0C`) replies through `ZP_TX_SOCK` when open (fixing fw 3.16+ replies). |
+
+## Upstream UDP Datagrams (C64 → Host)
+
+| Magic | Size | Layout | Description |
+|---|---|---|---|
+| `0xA6` | 2 B | `[0xA6, token: u8]` | `ACK_REQ` (`0x0C`) flow-control echo (sent via `ZP_TX_SOCK` when open) |
+| `0xB6` | 13 B | `[0xB6, seq: u8, joy2: u8, joy1: u8, keys: u8[8], flags: u8]` | `INPUT_STATE`: active-high Joystick 2 (`$DC00`), Joystick 1 (`$DC01`), full 8×8 C64 keyboard matrix (rows `0..7`), reserved `flags`. Sent on change or ~1 s heartbeat (max 1 per `interval` vblanks). |
+
+Joystick bits (`joy2`/`joy1`, active-high): `bit 0 = Up`, `bit 1 = Down`, `bit 2 = Left`, `bit 3 = Right`, `bit 4 = Fire`.
 
 `SPRITE_LIST` `flags` bits: `bit 0 = X MSB ($D010)`, `bit 1 = multicolor ($D01C)`,
 `bit 2 = double-X ($D01D)`, `bit 3 = double-Y ($D017)`, `bit 4 = behind bg ($D01B)`.

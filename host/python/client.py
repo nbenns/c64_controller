@@ -23,6 +23,7 @@ from host.python.protocol import (
     chunk_ack_req,
     chunk_digi_pcm,
     chunk_flip,
+    chunk_input_sub,
     chunk_mem_rle,
     chunk_mem_write,
     chunk_ping,
@@ -153,6 +154,27 @@ class C64Session:
 
     def stop_reu_movie(self) -> None:
         self.send_chunks([chunk_reu_play(0)])
+
+    def enable_input(self, host_ip: str | None = None, port: int = 6400, interval: int = 1) -> str:
+        """Subscribe to upstream INPUT_STATE (0xB6) joystick + keyboard packets via INPUT_SUB (0x0E).
+
+        Also opens the C64's dedicated TX socket (fixing ACK_REQ replies on firmware 3.16+).
+        Returns the IPv4 address sent to the C64.
+        """
+        if host_ip is None:
+            host_ip = self._client.local_ip_for_target() if self._client is not None else "127.0.0.1"
+        self.send_chunks([chunk_input_sub(host_ip, port=port, interval=max(1, interval))])
+        return host_ip
+
+    def disable_input(self) -> None:
+        """Stop upstream INPUT_STATE (0xB6) streaming and close the C64 TX socket."""
+        self.send_chunks([chunk_input_sub("0.0.0.0", port=0, interval=0)])
+
+    def poll_input(self):
+        """Return the latest received C64InputState (or None)."""
+        if self._client is None:
+            return None
+        return self._client.poll_input()
 
     def canvas(self, mode: str = "hires", fg: int = 1, bg: int = 0):
         """Create a C64Canvas ready to draw points/lines/rects/circles/ellipses and flush()."""
