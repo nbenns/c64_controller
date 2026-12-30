@@ -61,13 +61,24 @@ def _maxwell_proj(z: float, e: float, b: float) -> tuple[float, float]:
     return 46.0 + z * 0.96 - b * 0.58, 76.0 - e * 0.95 + b * 0.48 - z * 0.02
 
 
+_FONT_CACHE: dict[str, tuple[int, ...]] | None = None
+
+
+def _get_font8() -> dict[str, tuple[int, ...]]:
+    global _FONT_CACHE
+    if _FONT_CACHE is None:
+        from host.python.dashboard import FONT_8X8
+
+        f = dict(FONT_8X8)
+        f["("] = (0x0C, 0x18, 0x30, 0x30, 0x30, 0x18, 0x0C, 0x00)
+        f[")"] = (0x30, 0x18, 0x0C, 0x0C, 0x0C, 0x18, 0x30, 0x00)
+        _FONT_CACHE = f
+    return _FONT_CACHE
+
+
 def build_maxwell_backdrop() -> C64BitmapFrame:
     """Bold 8x8 C64-font 3D electromagnetic wave & all 4 Maxwell equations (zero smear)."""
-    from host.python.dashboard import FONT_8X8
-
-    font = dict(FONT_8X8)
-    font["("] = (0x0C, 0x18, 0x30, 0x30, 0x30, 0x18, 0x0C, 0x00)
-    font[")"] = (0x30, 0x18, 0x0C, 0x0C, 0x0C, 0x18, 0x30, 0x00)
+    font = _get_font8()
     bitmap = bytearray(8000)
     screen = bytearray([0x10] * 1000)
     prio = bytearray(1000)
@@ -192,32 +203,6 @@ def build_maxwell_backdrop() -> C64BitmapFrame:
     draw_text8(0, 24, "E=CYAN   B=YELLOW   S=E X B (WHITE)", 15)
     return C64BitmapFrame(mode="hires", bitmap=bytes(bitmap), screen=bytes(screen), color_ram=None, bg_color=0)
 
-FONT_3X5: dict[str, list[str]] = {
-    "A": ["010", "101", "111", "101", "101"], "B": ["110", "101", "110", "101", "110"],
-    "C": ["011", "100", "100", "100", "011"], "D": ["110", "101", "101", "101", "110"],
-    "E": ["111", "100", "110", "100", "111"], "F": ["111", "100", "110", "100", "100"],
-    "G": ["011", "100", "101", "101", "011"], "H": ["101", "101", "111", "101", "101"],
-    "I": ["111", "010", "010", "010", "111"], "K": ["101", "101", "110", "101", "101"],
-    "L": ["100", "100", "100", "100", "111"], "M": ["101", "111", "111", "101", "101"],
-    "N": ["101", "111", "111", "111", "101"], "O": ["010", "101", "101", "101", "010"],
-    "P": ["110", "101", "110", "100", "100"], "R": ["110", "101", "110", "101", "101"],
-    "S": ["011", "100", "010", "001", "110"], "T": ["111", "010", "010", "010", "010"],
-    "U": ["101", "101", "101", "101", "111"], "V": ["101", "101", "101", "101", "010"],
-    "W": ["101", "101", "111", "111", "101"], "X": ["101", "101", "010", "101", "101"],
-    "Y": ["101", "101", "010", "010", "010"], "Z": ["111", "001", "010", "100", "111"],
-    "0": ["111", "101", "101", "101", "111"], "1": ["010", "110", "010", "010", "111"],
-    "2": ["111", "001", "111", "100", "111"], "3": ["111", "001", "111", "001", "111"],
-    "4": ["101", "101", "111", "001", "001"], "5": ["111", "100", "111", "001", "111"],
-    "6": ["111", "100", "111", "101", "111"], "7": ["111", "001", "010", "010", "010"],
-    "8": ["111", "101", "111", "101", "111"], "9": ["111", "101", "111", "001", "111"],
-    ":": ["000", "010", "000", "010", "000"], ".": ["000", "000", "000", "000", "010"],
-    "-": ["000", "000", "111", "000", "000"], "+": ["000", "010", "111", "010", "000"],
-    "=": ["000", "111", "000", "111", "000"], "/": ["001", "001", "010", "100", "100"],
-    "(": ["001", "010", "010", "010", "001"], ")": ["100", "010", "010", "010", "100"],
-    "^": ["010", "101", "000", "000", "000"], " ": ["000", "000", "000", "000", "000"],
-}
-
-
 def _pack_sprite(rows: tuple[str, ...]) -> bytes:
     out = bytearray(64)
     for r, row in enumerate(rows[:21]):
@@ -268,14 +253,18 @@ def build_sprites() -> list[tuple[int, bytes]]:
     return [(SPR_DOT_LG + i, _pack_sprite(a)) for i, a in enumerate((dot_lg, dot_sm, sun, photon))]
 
 
-def _draw_text(draw: ImageDraw.ImageDraw, s: str, x0: int, y0: int) -> None:
-    cx = x0
-    for ch in s.upper():
-        for ry, row in enumerate(FONT_3X5.get(ch, FONT_3X5[" "])):
-            for rx, bit in enumerate(row):
-                if bit == "1":
-                    draw.point((cx + rx, y0 + ry), fill=1)
-        cx += 4
+def _draw_text8(draw: ImageDraw.ImageDraw, s: str, col: int, row: int) -> None:
+    """Draw bold 2-px-thick 8x8 C64 glyphs snapped to the exact 40x25 cell grid."""
+    font = _get_font8()
+    y0 = row * 8
+    for i, ch in enumerate(s.upper()):
+        c = col + i
+        if 0 <= c < 40 and 0 <= row < 25:
+            x0 = c * 8
+            for ry, bits in enumerate(font.get(ch, font[" "])):
+                for rx in range(8):
+                    if bits & (0x80 >> rx):
+                        draw.point((x0 + rx, y0 + ry), fill=1)
 
 
 def _img_to_hires(img: Image.Image, attrs: list[list[int]]) -> C64BitmapFrame:
@@ -300,19 +289,18 @@ def _base_canvas(title: str, eq_left: str, eq_right: str, accent: int = 0x3) -> 
     draw = ImageDraw.Draw(img)
     attrs = [[0x60 for _ in range(40)] for _ in range(25)]  # moody deep blue grid
     draw.rectangle((4, 14, 315, 184), outline=1)
-    _draw_text(draw, title, 8, 4)
-    _draw_text(draw, eq_left, 8, 190)
-    _draw_text(draw, eq_right, 312 - len(eq_right) * 4, 190)
+    _draw_text8(draw, title, 0, 0)
+    _draw_text8(draw, eq_left, 0, 24)
+    _draw_text8(draw, eq_right, max(0, 40 - len(eq_right)), 24)
     for c in range(40):
         attrs[0][c] = accent << 4
-        attrs[23][c] = 0xE0
         attrs[24][c] = 0xE0
     return img, draw, attrs
 
 
 def build_backdrop(mode: str) -> C64BitmapFrame:
     if mode == "lissajous":
-        img, draw, attrs = _base_canvas("LISSAJOUS HARMONIC SCOPE", "X=SIN(AT+D)  Y=SIN(BT)", "CH:3:2", accent=0x3)
+        img, draw, attrs = _base_canvas("LISSAJOUS HARMONIC SCOPE", "X=SIN(AT+D) Y=SIN(BT)", "CH:3:2", accent=0x3)
         # Oscilloscope graticule
         for x in range(20, 301, 20):
             for y in range(20, 180, 6):
