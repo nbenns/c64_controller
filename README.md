@@ -472,6 +472,7 @@ host/rust/target/release/c64-fire --host <C64_IP> --ntsc
 ---
 
 ## Project Documentation
+- [Host Programs & CLI Reference](docs/PROGRAMS.md)
 - [Project Scope & Milestones](docs/PROJECT_SCOPE.md)
 - [Incremental Implementation Plan](docs/IMPLEMENTATION_PLAN.md)
 - [Binary UDP Wire Protocol](docs/PROTOCOL.md)
