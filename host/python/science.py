@@ -556,7 +556,7 @@ def main() -> None:
     parser.add_argument("--ntsc", action="store_true", help="Use NTSC 60 Hz timing")
     parser.add_argument("--mode", choices=["all", *MODES], default="all", help="Single scene or cycle all 5")
     parser.add_argument("--seconds", type=float, default=12.0, help="Seconds per scene in --mode all")
-    parser.add_argument("--no-sound", action="store_true", help="Disable SID harmonic sonification")
+    parser.add_argument("--no-sound", "--no-audio", dest="no_sound", action="store_true", help="Disable SID harmonic sonification")
     parser.add_argument("--dry-run", action="store_true", help="Simulate without sending UDP")
     parser.add_argument("--test", action="store_true", help="Run automated self-tests")
     args = parser.parse_args()

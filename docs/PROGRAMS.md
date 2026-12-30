@@ -347,7 +347,7 @@ host/rust/target/release/c64-science --host <C64_IP> --ntsc --mode all --seconds
 | `--ntsc` | off | Use NTSC 60 Hz timing |
 | `--mode` | `all` | Scene: `all`, `lissajous`, `lorenz`, `bohr`, `solar`, `maxwell` *(Python)* |
 | `--seconds` | `12.0` | Seconds per scene in `--mode all` |
-| `--no-sound` | off | Disable SID harmonic sonification |
+| `--no-sound` / `--no-audio` | off | Disable SID harmonic sonification (`--no-audio` alias in Python) |
 | `--dry-run` | off | Simulate without sending UDP |
 | `--test` | off | Run self-tests *(Python)* |
 
