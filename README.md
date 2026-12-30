@@ -304,6 +304,7 @@ python3 host/python/streamer.py --host <C64_IP> --ntsc --stream-copper --copper-
 python3 host/python/streamer.py --host <C64_IP> --ntsc --stream-sprites --sprite-count 24
 python3 host/python/streamer.py --host <C64_IP> --ntsc --stream-canvas --canvas-mode hires
 python3 host/python/streamer.py --host <C64_IP> --ntsc --stream-canvas --canvas-mode koala
+python3 host/python/streamer.py --host <C64_IP> --ntsc --stream-input         # live joy/key + ACK test
 ```
 
 #### `host/python/demo.py` — Combined Demoscene Showcase

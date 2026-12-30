@@ -449,6 +449,10 @@ def main() -> None:
                         help="Gradient stripes per copper bar (default: auto)")
     parser.add_argument("--stream-sprites", action="store_true", help="Stream standalone multiplexed SPRITE_LIST test")
     parser.add_argument("--stream-canvas", action="store_true", help="Animate drawing primitives on C64 bitmap canvas")
+    parser.add_argument("--stream-input", action="store_true",
+                        help="Listen for live C64 joystick/keyboard INPUT_STATE (0xB6) and verify TX ACK_REQ")
+    parser.add_argument("--duration", type=float, default=20.0,
+                        help="Duration in seconds for --stream-input (0 = until Ctrl+C)")
     parser.add_argument("--canvas-mode", choices=["hires", "koala"], default="hires",
                         help="Bitmap mode for --stream-canvas (default: hires 320x200)")
     parser.add_argument("--sprite-count", type=int, default=16,
@@ -464,6 +468,42 @@ def main() -> None:
 
     if args.test:
         run_unit_tests()
+        return
+
+    if args.stream_input:
+        from host.python.client import C64Session
+
+        with C64Session(args.host, port=args.port, source_port=args.source_port,
+                        ntsc=args.ntsc, dry_run=args.dry_run, auto_restore=False) as c64:
+            local_ip = c64.enable_input(port=args.source_port, interval=1)
+            if args.dry_run:
+                print(f"[dry-run] INPUT_SUB -> {local_ip}:{args.source_port} pkt={c64.sent_packets[-1].hex()}")
+                c64.disable_input()
+                print(f"[dry-run] INPUT_SUB(off) pkt={c64.sent_packets[-1].hex()}")
+                return
+            time.sleep(0.05)
+            ack_ok = c64.send_chunks([chunk_ping(5)], wait_ack=True, timeout=0.5)
+            print(f"[streamer] INPUT_SUB active (C64 TX -> {local_ip}:{args.source_port}), ACK_REQ={'OK' if ack_ok else 'TIMEOUT'}")
+            print("[streamer] Move Joystick 1/2 or press C64 keys (Ctrl+C to stop)...")
+            deadline = None if args.duration <= 0 else (time.monotonic() + args.duration)
+            prev = None
+            try:
+                while deadline is None or time.monotonic() < deadline:
+                    st = c64.poll_input()
+                    if st is not None:
+                        sig = (st.joy2, st.joy1, st.keys)
+                        if sig != prev:
+                            prev = sig
+                            print(f"[input] seq={st.seq:3d} joy2={st.joy_directions(2)} joy1={st.joy_directions(1)} keys={st.pressed_keys()}")
+                            # Tactile feedback on C64 border: white=Fire, cyan=dir/key, green=idle
+                            col = 1 if (st.joy2 & 0x10 or st.joy1 & 0x10) else (3 if (st.joy2 or st.joy1 or any(st.keys)) else 5)
+                            c64.ping(col)
+                    time.sleep(0.01)
+            except KeyboardInterrupt:
+                print("\n[streamer] Input test stopped.")
+            finally:
+                c64.disable_input()
+                c64.ping(5)
         return
 
     if args.stream_canvas:
