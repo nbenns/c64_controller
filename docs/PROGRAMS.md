@@ -25,7 +25,7 @@ All programs talk to `c64/engine.prg` over UDP port **6400** (source port must a
 | [Combined Demo](#2-demopy--c64-demo) | `host.python.demo` | `c64-demo` | 3-voice SID chiptune + waving copper bars + double-buffered `$D016` scroller |
 | [Full-Screen Bitmap](#3-bitmappy--c64-bitmap) | `host.python.bitmap` | `c64-bitmap` | Procedural or image-converted Koala (160×200) / Hires (320×200) streamer |
 | [Drawing Canvas](#4-canvaspy--c64-canvas) | `host.python.canvas` | `c64-canvas` | Bitmap drawing primitives (`point`/`line`/`rect`/`circle`/`ellipse`) + delta flush |
-| [Live A/V Streamer](#5-av_streampy--c64-av) | `host.python.av_stream` | `c64-av` | Live webcam video + mic/file 4-bit `DIGI_PCM` audio |
+| [Live A/V Streamer](#5-av_streampy--c64-av) | `host.python.av_stream` | `c64-av` | Live webcam video (`shade`/`quarter`/`color`/`hires*`, `--full-frame`) + mic/file 4-bit `DIGI_PCM` audio |
 | [REU Movie Encoder/Player](#6-moviepy--c64-movie) | `host.python.movie` | `c64-movie` | Offline `"C64M"` `.reu` encoder, FTP uploader & remote `REU_PLAY` controller |
 | [Star Trek LCARS](#7-lcarspy--c64-lcars) | `host.python.lcars` | `c64-lcars` | TNG Okudagram hires console, pulsing sprite LED pips & boot chime |
 | [Haunted CRT Horror](#8-horrorpy--c64-horror) | `host.python.horror` | `c64-horror` | Calm/screaming skull animation, eye sprite & SID drone/shriek |
@@ -150,11 +150,14 @@ host/rust/target/release/c64-canvas --host <C64_IP> --mode koala --duration 10
 ---
 
 ## 5. `av_stream.py` / `c64-av`
-Real-time webcam video + microphone (or audio file) streamer combining compact video codecs (`shade`, `quarter`, `color`, `hires`) with 4-bit `DIGI_PCM` audio via CIA2 Timer A NMI. Requires `ffmpeg` for capture/audio filtering.
+Real-time webcam video + microphone (or audio file) streamer combining compact video codecs (`shade`, `quarter`, `color`, `hires`, `hires-gray`, `hires-color`) with 4-bit `DIGI_PCM` audio via CIA2 Timer A NMI. Requires `ffmpeg` for capture/audio filtering.
 
 ```bash
 python3 -m host.python.av_stream --host <C64_IP> --ntsc --mode shade
-python3 -m host.python.av_stream --host <C64_IP> --ntsc --mode hires --hires-style clean --interlace
+python3 -m host.python.av_stream --host <C64_IP> --ntsc --mode hires --hires-style clean --brightness 1.2
+python3 -m host.python.av_stream --host <C64_IP> --ntsc --mode hires-gray --full-frame --hires-style dither --no-audio
+python3 -m host.python.av_stream --host <C64_IP> --ntsc --mode hires-gray --hires-style wide --attr-deadband 24 --no-audio
+python3 -m host.python.av_stream --host <C64_IP> --ntsc --mode hires-color --full-frame --hires-style wide --no-audio
 python3 -m host.python.av_stream --host <C64_IP> --ntsc --test-pattern --test-tone --duration 10
 python3 -m host.python.av_stream --host <C64_IP> --ntsc --audio-file track.mp3 --no-mirror
 host/rust/target/release/c64-av --host <C64_IP> --ntsc --device /dev/video0
@@ -172,13 +175,13 @@ host/rust/target/release/c64-av --host <C64_IP> --ntsc --device /dev/video0
 | `--attr-deadband` | `18` | Per-cell `$4000` color hysteresis in `hires-gray` / `hires-color` delta mode (`0` disables) *(Python)* |
 | `--no-xor` | off | Stateless cell-aligned updates in `hires` / `hires-gray` / `hires-color` (no XOR ghosting) *(Python)* |
 | `--full-frame` | off | Send complete full frame every time (zero deltas/XOR; double-buffered Bank 1 ↔ Bank 2 with atomic `FLIP` for `hires`/`hires-gray`/`hires-color`) *(Python)* |
-| `--interlace` | off | Alternate even/odd scanlines in `hires` (~2× smaller deltas) *(Python)* |
-| `--pkt-delay-us` | `85` | Per-byte pacing delay in microseconds *(Python)* |
-| `--no-ack` | off | Disable `ACK_REQ` flow-control auto-pacing *(Python)* |
+| `--interlace` | off | Alternate even/odd scanlines in `hires` / `hires-gray` / `hires-color` (~2× smaller deltas) *(Python)* |
+| `--pkt-delay-us` | `85` | Per-byte pacing delay in microseconds (used when `ACK_REQ` is disabled/unavailable) *(Python)* |
+| `--no-ack` | off | Disable `ACK_REQ` flow-control auto-pacing (when enabled, opens `ZP_TX_SOCK` via `INPUT_SUB` `interval=255` so fw 3.16+ replies work, and closes it on exit) *(Python)* |
 | `--color` | `1` | Tint color `0..15` for `quarter`/`hires` (e.g. `1` white, `13` green) |
 | `--device` | `/dev/video0` | V4L2 camera device |
-| `--fps` | `10` / `4` | Target video fps (`10` quarter/color, `4` hires) |
-| `--threshold` | `-1` | Fixed luma threshold for `quarter` mode (`-1` = auto) *(Python)* |
+| `--fps` | auto | Delta mode: `15` (`shade`/`quarter`/`color`), `6` (`hires*`). With `--full-frame`: `8` (`shade`/`quarter`/`color`), `2` (`hires*`). |
+| `--threshold` | `-1` | Fixed luma threshold for `quarter`/`hires` mode (`-1` = outlier-resistant `p45` auto in `hires`) *(Python)* |
 | `--no-mirror` | off | Disable horizontal mirror on webcam |
 | `--no-audio` | off | Disable audio streaming |
 | `--audio-rate` | `3000` | 4-bit digi sample rate in Hz (`1500..6000`) |
@@ -192,6 +195,11 @@ host/rust/target/release/c64-av --host <C64_IP> --ntsc --device /dev/video0
 | `--test-tone` | off | Synthetic arpeggio instead of mic *(Python)* |
 | `--duration` | `0` | Duration in seconds (`0` = until Ctrl+C) |
 | `--test` | off | Run A/V self-tests *(Python)* |
+
+> **Anti-flicker & flow-control notes:**
+> - **Auto-exposure (`hires`):** Uses the **45th percentile (`p45`)** instead of `(min+max)//2` so bright lamps or windows do not crush indoor faces to black.
+> - **Delta anti-flicker (`hires-gray`/`hires-color`):** Applies motion-adaptive temporal smoothing (`|Δ| < 14` blends `0.25*new + 0.75*prev`; `|Δ| ≥ 14` passes straight through), per-cell `$4000` hysteresis (`--attr-deadband`), and rolling 1-row self-heal (`320 B` bitmap + `40 B` attrs) every 2nd frame when XOR is enabled.
+> - **Grayscale vs. color:** `hires-gray` restricts cells to the 5 true C64 grays (`0`, `11`, `12`, `15`, `1`) — zero chroma noise and tight `$4000` compression. Use `--full-frame` for tear-free, zero-artifact double-buffered Bank 1 ↔ Bank 2 refresh.
 
 ---
 
