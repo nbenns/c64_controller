@@ -112,18 +112,44 @@ rle_loop:
         adc #$01
         sta ZP_TMP              ; literal count (1..128)
 rle_lit_loop:
+        ldx ZP_TMP              ; literal count (1..128)
+        ldy #$00
+rle_lit_inner:
         lda ZP_RLE_LEN_LO
         ora ZP_RLE_LEN_HI
         beq rle_abort
-        jsr rle_get_byte
-        ldy #$00
+        lda ZP_RLE_LEN_LO
+        bne rle_lit_dec_lo
+        dec ZP_RLE_LEN_HI
+rle_lit_dec_lo:
+        dec ZP_RLE_LEN_LO
+        lda ZP_PKT_END_LO
+        bne rle_lit_ep_lo
+        dec ZP_PKT_END_HI
+rle_lit_ep_lo:
+        dec ZP_PKT_END_LO
+        lda UCI_CTRL
+        bpl rle_lit_slow
+        lda UCI_RESP
+        jmp rle_lit_store
+rle_lit_slow:
+        jsr uci_raw_byte
+        bcs rle_abort
+rle_lit_store:
         sta (ZP_DST_LO),y
-        inc ZP_DST_LO
-        bne rle_lit_no_carry
+        iny
+        bne rle_lit_nc
         inc ZP_DST_HI
-rle_lit_no_carry:
-        dec ZP_TMP
-        bne rle_lit_loop
+rle_lit_nc:
+        dex
+        bne rle_lit_inner
+        tya                     ; advance ZP_DST by Y once after literal block
+        clc
+        adc ZP_DST_LO
+        sta ZP_DST_LO
+        bcc rle_lit_adv_done
+        inc ZP_DST_HI
+rle_lit_adv_done:
         jmp rle_loop
 rle_run:
         and #$7F
@@ -134,15 +160,23 @@ rle_run:
         ora ZP_RLE_LEN_HI
         beq rle_abort
         jsr rle_get_byte
+        ldx ZP_TMP              ; repeat count in X (16 cyc/byte vs 22!)
         ldy #$00
 rle_run_loop:
         sta (ZP_DST_LO),y
-        inc ZP_DST_LO
-        bne rle_run_no_carry
+        iny
+        bne rle_run_nc
         inc ZP_DST_HI
-rle_run_no_carry:
-        dec ZP_TMP
+rle_run_nc:
+        dex
         bne rle_run_loop
+        tya                     ; advance ZP_DST by Y once after run
+        clc
+        adc ZP_DST_LO
+        sta ZP_DST_LO
+        bcc rle_run_adv_done
+        inc ZP_DST_HI
+rle_run_adv_done:
         jmp rle_loop
 rle_done:
         dec ZP_CHUNKS
@@ -434,13 +468,13 @@ chunk_sparse:
         sta ZP_TMP
         tax                     ; refresh Z from count
         beq sparse_done
+        ldy #$00                ; keep Y=0 outside hot loop (saves 2 cyc/entry)
 sparse_loop:
         jsr pkt_read_byte       ; addr_lo
         sta ZP_DST_LO
         jsr pkt_read_byte       ; addr_hi
         sta ZP_DST_HI
         jsr pkt_read_byte       ; val
-        ldy #$00
         sta (ZP_DST_LO),y
         dec ZP_TMP
         bne sparse_loop
@@ -448,8 +482,9 @@ sparse_done:
         dec ZP_CHUNKS
         jmp chunk_loop
 
-; Unpack 4-bit nibble pairs (hi then lo) into pair_count * 2 bytes at addr (chunk_id = 0x0A)
-; Cuts full 80x50 quarter-block and 40x25 Color RAM frames strictly in half (500 B).
+; Unpack 4-bit nibble pairs (hi then lo) into pair_count * 2 bytes at addr (chunk_id = 0x0A).
+; Optimized: subtracts pair_count from ZP_PKT_END once upfront, reads $DF1E inline,
+; saves raw byte in X (instead of pha/pla), and advances via Y (~50 cyc/pair vs ~89!).
 chunk_nibble:
         jsr pkt_read_byte       ; addr_lo
         sta ZP_DST_LO
@@ -459,31 +494,51 @@ chunk_nibble:
         sta ZP_TMP
         tax                     ; refresh Z from pair_count
         beq nibble_done
-nibble_loop:
-        jsr pkt_read_byte
-        pha
-        lsr
-        lsr
-        lsr
-        lsr
+        ; Bounds-check & subtract pair_count from ZP_PKT_END once upfront
+        lda ZP_PKT_END_LO
+        sec
+        sbc ZP_TMP
+        sta ZP_PKT_END_LO
+        lda ZP_PKT_END_HI
+        sbc #$00
+        bcc nibble_abort
+        sta ZP_PKT_END_HI
         ldy #$00
-        sta (ZP_DST_LO),y       ; hi nibble -> addr
-        inc ZP_DST_LO
-        bne nib_hi_no_carry
+nibble_loop:
+        lda UCI_CTRL            ; 4
+        bpl nibble_slow         ; 2 (Data More / EOF fallback)
+        lda UCI_RESP            ; 4
+nibble_unpack:
+        tax                     ; 2 - save byte in X (faster than pha/pla)
+        lsr                     ; 2
+        lsr                     ; 2
+        lsr                     ; 2
+        lsr                     ; 2
+        sta (ZP_DST_LO),y       ; 6 - hi nibble -> addr
+        iny                     ; 2
+        bne nib_hi_no_carry     ; 3
         inc ZP_DST_HI
 nib_hi_no_carry:
-        pla
-        and #$0F
-        sta (ZP_DST_LO),y       ; lo nibble -> addr + 1
-        inc ZP_DST_LO
-        bne nib_lo_no_carry
+        txa                     ; 2
+        and #$0F                ; 2
+        sta (ZP_DST_LO),y       ; 6 - lo nibble -> addr + 1
+        iny                     ; 2
+        bne nib_lo_no_carry     ; 3
         inc ZP_DST_HI
 nib_lo_no_carry:
-        dec ZP_TMP
-        bne nibble_loop
+        dec ZP_TMP              ; 5
+        bne nibble_loop         ; 3
 nibble_done:
         dec ZP_CHUNKS
         jmp chunk_loop
+nibble_slow:
+        jsr uci_raw_byte
+        bcc nibble_unpack
+nibble_abort:
+        lda #$00
+        sta ZP_PKT_END_LO
+        sta ZP_PKT_END_HI
+        jmp read_finish
 
 ; PackBits-style RLE XORed in place into RAM at addr (chunk_id = 0x0B).
 ; Zero runs advance ZP_DST in O(1) without touching RAM (~10 cycles for up to 129 B!).
