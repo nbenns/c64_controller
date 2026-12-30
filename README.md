@@ -4,19 +4,20 @@ A raster-synchronized remote demo engine where a modern host (**Python** or **Ru
 
 ---
 
-## Features (Wire Protocol `0x01`–`0x0D`)
-- **Pure `ca65`/`ld65` C64 receiver (`c64/engine.prg`):** Zero-copy `$DF1E` `READ_SOCKET` streaming up to 1,400 B (multi-block `Data More` safe), burst-drain polling, direct hardware vectors (`$01 = $35`), and automatic `OPEN_UDP_LOCAL` (fw 3.16+) / `OPEN_UDP` + `C64U-HELLO` fallback.
+## Features (Wire Protocol `0x01`–`0x0E`)
+- **Pure `ca65`/`ld65` C64 receiver (`c64/engine.prg`, `5,704 B`):** Zero-copy `$DF1E` `READ_SOCKET` streaming up to 1,400 B (multi-block `Data More` safe), burst-drain polling, direct hardware vectors (`$01 = $35`), and automatic `OPEN_UDP_LOCAL` (fw 3.16+) / `OPEN_UDP` + `C64U-HELLO` fallback.
+- **Bidirectional Input (`INPUT_SUB` `0x0E` / `INPUT_STATE` `0xB6`):** Opens a dedicated `OPEN_UDP` TX socket (`ZP_TX_SOCK`) so upstream joystick (`$DC00`/`$DC01`), full 8×8 keyboard matrix scans, and **`ACK_REQ` (`0x0C`)** replies work cleanly on both fw `3.16+` and `3.11`.
 - **Audio:** Lock-free 256-byte SID ring buffer (`SID_FRAME`, 50/60 Hz) **and** 4-bit packed PCM digi playback (`DIGI_PCM`, 1 KB ring buffer at `$C900`–`$CCFF`, CIA2 Timer A NMI with 8580/6581 digi-boost, runtime-tunable 1,500–6,000 Hz via `$DD04`/`$DD05`).
 - **Display & Effects:** Atomic vblank `FLIP`, double-buffered `RASTER_LIST` (hblank-aligned `line - 1`, back-to-back `$D020`/`$D021` writes), double-buffered multiplexed **`SPRITE_LIST`** (up to 48 sprites, plain-sprite fast path, missed-`$D012` catch-up guard), PackBits **`MEM_RLE`**, **`MEM_SPARSE`**, **`MEM_NIBBLE`**, **`MEM_XOR_RLE`** (O(1) zero-skip), **`ACK_REQ`** flow control, and **`REU_PLAY`** double-buffered 30/60 fps movie playback with synced digi audio.
-- **Shared C ABI (`host/c/libc64streamer.so`):** Zero-heap C99 library with `O(1)` `c64_packet_writer_t`, `c64_rle_encode`, `c64_pack_u8_to_digi4`, and `c64_streamer_create_ex` / `c64_streamer_poll_replies`, loaded directly by both `host/python/` and `host/rust/`.
+- **Shared C ABI (`host/c/libc64streamer.so`):** Zero-heap C99 library with `O(1)` `c64_packet_writer_t`, `c64_rle_encode`, `c64_pack_u8_to_digi4`, and `c64_streamer_create_ex` / `c64_streamer_poll_replies` / `c64_streamer_get_last_input`, loaded directly by both `host/python/` and `host/rust/`.
 - **AI Agent Integration (MCP):** Zero-dependency JSON-RPC 2.0 stdio MCP server (`host/python/mcp_server.py`) with 19 tools including batched canvas drawing, hardware sprites, copper bars, SID notes, and `c64_speak` TTS.
 
 ---
 
 ## Project Layout
-- **`c64/src/`:** Modular `ca65` receiver — `engine.s`, `zp.inc`, `chunks.inc` (`0x01`–`0x0C` + `nmi_digi`), `reu.inc` (`0x0D`), `uci.inc`, `irq.inc`, `diag.inc`, `ui.inc`.
+- **`c64/src/`:** Modular `ca65` receiver — `engine.s`, `zp.inc`, `chunks.inc` (`0x01`–`0x0C` + `nmi_digi`), `input.inc` (`0x0E` + `0xB6`), `reu.inc` (`0x0D`), `uci.inc`, `irq.inc`, `diag.inc`, `ui.inc`.
 - **`host/c/`:** Portable zero-heap C99 ABI library (`libc64streamer.so`) + C test binary.
-- **`host/python/`:** Python controllers, shared modules (`protocol.py`, `transport.py`, `decoder.py`, `palette.py`, `video_codec.py`), `C64Session` SDK (`client.py`), `C64Canvas` (`canvas.py`), and MCP server (`mcp_server.py`).
+- **`host/python/`:** Core SDK & modules (`protocol.py`, `transport.py`, `decoder.py`, `palette.py`, `video_codec.py`, `client.py`, `canvas.py`, `mcp_server.py`), utilities/streamers (`streamer.py`, `demo.py`, `bitmap.py`, `av_stream.py`, `movie.py`, `dashboard.py`), interactive games (`game.py`, `dungeon.py`), and demos (`lcars.py`, `horror.py`, `haunted_basic.py`, `cyberpunk.py`).
 - **`host/rust/`:** Zero-external-dependency Rust crate linking directly to `libc64streamer.so` with 6 matching binaries (`c64-streamer`, `c64-demo`, `c64-bitmap`, `c64-canvas`, `c64-av`, `c64-movie`).
 - **`scripts/`:** `verify_vice.py` (automated build + test suite), `run_vice.py` (launch Flatpak VICE), `deploy_c64.py` (FTP upload).
 - **`tools/`:** `discover_c64.py` (LAN scanner), `check_consistency.py` (cross-language checks), `test_uci_prg.py` (6502 CPU + UCI/VIC/CIA/REU simulator).
@@ -131,9 +132,9 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 
 ### 3. VICE Emulator Setup (Flatpak `net.sf.VICE`)
 
-> **Important limitation:** VICE does **not** emulate the Ultimate II+ Command Interface (`$DF1C`–`$DF1F`). When `c64/engine.prg` boots in VICE, it will auto-start cleanly and display a **red border** ("UCI not detected") — **this is expected**.
+> **Important limitation:** Released **VICE 3.10** does **not** emulate the Ultimate II+ Command Interface (`$DF1C`–`$DF1F`) — its `-cartuc2` / **UC-2** option is for the unrelated Universal Cartridge 2 flash cart. When `c64/engine.prg` boots in VICE, it will auto-start cleanly and display a **red border** ("UCI not detected") — **this is expected**. *(Upstream [VICE Patch #456](https://sourceforge.net/p/vice-emu/patches/456) adds UCI network/HTTP emulation for future/custom builds.)*
 >
-> To test the full UCI receiver, packet decoding, `MEM_WRITE`, `MEM_RLE`, `FLIP`, `RASTER_LIST`, `SPRITE_LIST`, `DIGI_PCM`, and `REU_PLAY` without physical hardware, use **`tools/test_uci_prg.py`** (runs the real `c64/engine.prg` on a 6502 CPU simulator) and **`host.python.tests.test_integration`** (UDP loopback simulator), both included in **`make verify`**.
+> To test the full UCI receiver, packet decoding, `MEM_WRITE`, `MEM_RLE`, `FLIP`, `RASTER_LIST`, `SPRITE_LIST`, `DIGI_PCM`, `REU_PLAY`, and `INPUT_SUB`/`INPUT_STATE` without physical hardware, use **`tools/test_uci_prg.py`** (runs the real `c64/engine.prg` on a 6502 CPU simulator) and **`host.python.tests.test_integration`** (UDP loopback simulator), both included in **`make verify`**.
 
 #### Step A: Install Flatpak VICE
 ```bash
@@ -152,7 +153,7 @@ flatpak run net.sf.VICE --help | head -n 5
 make verify
 # Runs:
 #   1. host/c/libc64streamer.so build + C unit tests
-#   2. All Python unit tests (streamer, demo, bitmap, av_stream, movie, client, canvas, mcp_server)
+#   2. All Python unit tests (streamer, demo, bitmap, av_stream, movie, client, canvas, mcp_server, lcars, horror, haunted_basic, cyberpunk, game, dungeon, dashboard)
 #   3. ca65/ld65 assembly of c64/engine.prg (enforces end address < $3000)
 #   4. tools/check_consistency.py (chunk IDs, ZP symbols, RAM buffers, docs/MEMORY_MAP.md)
 #   5. host.python.tests.test_integration (UDP loopback simulator on 127.0.0.1:6400)
