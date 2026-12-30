@@ -191,6 +191,142 @@ def encode_hires_color_frame(
     return bytes(out_bmp), bytes(out_scr)
 
 
+_C64_LUMA = tuple(int(0.299 * r + 0.587 * g + 0.114 * b) for r, g, b in C64_PALETTE)
+_C64_GRAY_INDICES = (0, 11, 12, 15, 1)  # black, dk-gray, gray, lt-gray, white
+_C64_GRAY_LUMA = tuple(_C64_LUMA[i] for i in _C64_GRAY_INDICES)
+
+
+def _nearest_gray_idx(lum: int) -> int:
+    best_i = 0
+    best_d = abs(lum - _C64_GRAY_LUMA[0])
+    for i in range(1, 5):
+        d = abs(lum - _C64_GRAY_LUMA[i])
+        if d < best_d:
+            best_d = d
+            best_i = i
+    return _C64_GRAY_INDICES[best_i]
+
+
+def encode_hires_gray_frame(
+    gray_320x200: bytes,
+    prev_bitmap: bytes | None = None,
+    prev_screen: bytes | None = None,
+    cell_diff_bits: int = 6,
+    style: str = "clean",
+    interlace_parity: int | None = None,
+    brightness: float = 1.0,
+) -> tuple[bytes, bytes]:
+    """Encode 320x200 grayscale -> (bitmap_8000b, screen_1000b) true 5-level C64 grayscale.
+
+    Restricts every 8x8 cell to the 5 C64 luminance grays (0=black, 11=dk-gray, 12=gray,
+    15=lt-gray, 1=white) so there is zero chroma noise and $4000 attrs compress tightly.
+    """
+    if len(gray_320x200) != 320 * 200:
+        raise ValueError(f"Expected 64000 bytes (320x200), got {len(gray_320x200)}")
+    if brightness != 1.0:
+        gray_320x200 = bytes(min(255, max(0, int(v * brightness))) for v in gray_320x200)
+
+    luma_tbl = _C64_LUMA
+    use_prev = (
+        prev_bitmap is not None
+        and prev_screen is not None
+        and len(prev_bitmap) == 8000
+        and len(prev_screen) == 1000
+        and cell_diff_bits > 0
+    )
+
+    out_bmp = bytearray(8000)
+    out_scr = bytearray(1000)
+    sample_pts = ((0, 0), (3, 0), (6, 1), (1, 2), (5, 3), (2, 5), (6, 5), (0, 7), (4, 7))
+
+    for cy in range(25):
+        for cx in range(40):
+            cell = cy * 40 + cx
+            base = cell * 8
+            x0 = cx * 8
+            y0 = cy * 8
+
+            vals = sorted(gray_320x200[(y0 + sy) * 320 + x0 + sx] for sx, sy in sample_pts)
+            lo_v = vals[1]  # p11 outlier-resistant low
+            hi_v = vals[7]  # p89 outlier-resistant high
+
+            if hi_v - lo_v < 22:
+                # Flat cell: solid nearest gray, zero shimmer
+                c_fg = _nearest_gray_idx(vals[4])
+                out_scr[cell] = (c_fg << 4) | 0x00
+                fill_b = 0xFF if c_fg != 0 else 0x00
+                for py in range(8):
+                    out_bmp[base + py] = fill_b
+                if use_prev and out_scr[cell] == prev_screen[cell]:
+                    diff_bits = sum((fill_b ^ prev_bitmap[base + py]).bit_count() for py in range(8))
+                    if diff_bits < cell_diff_bits:
+                        out_bmp[base : base + 8] = prev_bitmap[base : base + 8]
+                continue
+
+            c_bg = _nearest_gray_idx(lo_v)
+            c_fg = _nearest_gray_idx(hi_v)
+            if luma_tbl[c_fg] < luma_tbl[c_bg]:
+                c_fg, c_bg = c_bg, c_fg
+            if c_fg == c_bg:
+                out_scr[cell] = (c_fg << 4) | 0x00
+                fill_b = 0xFF if c_fg != 0 else 0x00
+                for py in range(8):
+                    out_bmp[base + py] = fill_b
+                continue
+
+            out_scr[cell] = (c_fg << 4) | c_bg
+            bg_l = luma_tbl[c_bg]
+            fg_l = luma_tbl[c_fg]
+            mid_l = (bg_l + fg_l) >> 1
+            span_l = max(1, fg_l - bg_l)
+            diff_bits = 0
+
+            if style == "wide":
+                for py in range(0, 8, 2):
+                    row_off = (y0 + py) * 320 + x0
+                    byte = 0
+                    for px in range(0, 8, 2):
+                        if gray_320x200[row_off + px] >= mid_l:
+                            byte |= 0xC0 >> px
+                    out_bmp[base + py] = byte
+                    out_bmp[base + py + 1] = byte
+                    if use_prev:
+                        diff_bits += (byte ^ prev_bitmap[base + py]).bit_count() * 2
+            elif style == "dither":
+                for py in range(8):
+                    if use_prev and interlace_parity is not None and (py & 1) != interlace_parity and out_scr[cell] == prev_screen[cell]:
+                        out_bmp[base + py] = prev_bitmap[base + py]
+                        continue
+                    row_off = (y0 + py) * 320 + x0
+                    bayer_row = BAYER_4X4[py & 3]
+                    byte = 0
+                    for px in range(8):
+                        t = ((gray_320x200[row_off + px] - bg_l) * 255) // span_l
+                        if t > bayer_row[px & 3]:
+                            byte |= 0x80 >> px
+                    out_bmp[base + py] = byte
+                    if use_prev:
+                        diff_bits += (byte ^ prev_bitmap[base + py]).bit_count()
+            else:  # clean
+                for py in range(8):
+                    if use_prev and interlace_parity is not None and (py & 1) != interlace_parity and out_scr[cell] == prev_screen[cell]:
+                        out_bmp[base + py] = prev_bitmap[base + py]
+                        continue
+                    row_off = (y0 + py) * 320 + x0
+                    byte = 0
+                    for px in range(8):
+                        if gray_320x200[row_off + px] >= mid_l:
+                            byte |= 0x80 >> px
+                    out_bmp[base + py] = byte
+                    if use_prev:
+                        diff_bits += (byte ^ prev_bitmap[base + py]).bit_count()
+
+            if use_prev and out_scr[cell] == prev_screen[cell] and diff_bits < cell_diff_bits:
+                out_bmp[base : base + 8] = prev_bitmap[base : base + 8]
+
+    return bytes(out_bmp), bytes(out_scr)
+
+
 def load_koala(path: str) -> C64BitmapFrame:
     """Load a native Koala Painter (.kla / .koa) file (10003 B with load addr or 10001 B raw)."""
     with open(path, "rb") as f:
@@ -335,9 +471,6 @@ def _get_rgb4_lut() -> tuple[int, ...]:
         ]
         _RGB4_TO_C64 = tuple(lut)
     return _RGB4_TO_C64
-
-
-_C64_LUMA = tuple(int(0.299 * r + 0.587 * g + 0.114 * b) for r, g, b in C64_PALETTE)
 
 
 def encode_hires_frame(

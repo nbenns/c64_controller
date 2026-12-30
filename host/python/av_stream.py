@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from host.python.bitmap import build_bitmap_packets
 from host.python.decoder import apply_chunk_to_ram, apply_packets_to_ram
-from host.python.palette import C64BitmapFrame, encode_hires_color_frame, encode_hires_frame
+from host.python.palette import C64BitmapFrame, encode_hires_color_frame, encode_hires_frame, encode_hires_gray_frame
 from host.python.protocol import (
     DIGI_RATE_NTSC, DIGI_RATE_PAL, MAX_UCI_PACKET_BYTES, SID_CLOCK_NTSC,
     SID_CLOCK_PAL, build_packet, chunk_ack_req, chunk_digi_pcm,
@@ -247,6 +247,15 @@ def run_self_tests() -> None:
     assert ff_p2[-1][-5] == 0x04 and ff_p2[-1][-4] == 2  # FLIP to Bank 2
     print(f"[av-test]   full-frame[hires-color]: Bank1={len(ff_p1)}pkts Bank2={len(ff_p2)}pkts PASSED")
 
+    # Verify hires-gray (320x200 true 5-level C64 grayscale, only grays 0/11/12/15/1)
+    hg_b0, hg_s0 = encode_hires_gray_frame(h_raw0, style="dither")
+    hg_b1, hg_s1 = encode_hires_gray_frame(h_raw1, hg_b0, hg_s0, style="dither")
+    allowed_grays = {0, 11, 12, 15, 1}
+    assert all(((a >> 4) in allowed_grays) and ((a & 0x0F) in allowed_grays) for a in hg_s0)
+    hg_sc, hg_seff, _, _ = build_delta_chunks(HIRES_SCR_ADDR, hg_s1, hg_s0, max_bytes=1200)
+    assert hg_seff == hg_s1
+    print(f"[av-test]   hires-gray : {len(set(hg_s0))} unique gray pairs, attr_delta={sum(len(c) for c in hg_sc)}B PASSED")
+
     # Verify sparse delta wins over span encoding when only a few scattered bytes change
     base_buf = bytes(1000)
     mut = bytearray(base_buf)
@@ -280,7 +289,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=6400, help="Target UDP port on C64")
     parser.add_argument("--source-port", type=int, default=6400, help="Local UDP source port (6400)")
     parser.add_argument("--ntsc", action="store_true", help="NTSC timing (3576 Hz digi); default PAL (3445 Hz)")
-    parser.add_argument("--mode", choices=["shade", "quarter", "color", "hires", "hires-color"], default="shade",
+    parser.add_argument("--mode", choices=["shade", "quarter", "color", "hires", "hires-gray", "hires-color"], default="shade",
                         help="Video mode (default: shade 80x50 4-level grayscale)")
     parser.add_argument("--hires-style", choices=["clean", "wide", "dither"], default="clean",
                         help="Hires encoding style: clean (fast crisp), wide (160x100 2x2), dither (Bayer)")
@@ -495,10 +504,14 @@ def main() -> None:
                         pass
                 if raw_v is not None:
                     sp_cnt = sn_cnt = 0
-                    if args.full_frame and args.mode in ("hires", "hires-color"):
+                    if args.full_frame and args.mode in ("hires", "hires-gray", "hires-color"):
                         # Full stateless double-buffered keyframe into hidden VIC bank (1 <-> 2), atomic FLIP!
                         if args.mode == "hires-color":
                             ff_bmp, ff_scr = encode_hires_color_frame(
+                                raw_v, style=args.hires_style, brightness=args.brightness, cell_diff_bits=0,
+                            )
+                        elif args.mode == "hires-gray":
+                            ff_bmp, ff_scr = encode_hires_gray_frame(
                                 raw_v, style=args.hires_style, brightness=args.brightness, cell_diff_bits=0,
                             )
                         else:
@@ -530,9 +543,10 @@ def main() -> None:
                             base_addr, encoded, None if args.full_frame else prev_encoded,
                             max_bytes=2000 if args.full_frame else max_vid_bytes, is_nibble=True,
                         )
-                    elif args.mode == "hires-color":
+                    elif args.mode in ("hires-gray", "hires-color"):
                         parity = (frame & 1) if (args.interlace and prev_encoded is not None) else None
-                        encoded, scr_attr = encode_hires_color_frame(
+                        enc_fn = encode_hires_gray_frame if args.mode == "hires-gray" else encode_hires_color_frame
+                        encoded, scr_attr = enc_fn(
                             raw_v, prev_encoded, prev_screen, style=args.hires_style,
                             interlace_parity=parity, brightness=args.brightness,
                         )
@@ -628,7 +642,7 @@ def main() -> None:
                     if vid_chunks:
                         stat_vid_bytes += len(p)
                     if not ack_active:
-                        min_d = 0.015 if args.mode in ("hires", "hires-color") else 0.010
+                        min_d = 0.015 if args.mode in ("hires", "hires-gray", "hires-color") else 0.010
                         time.sleep(max(min_d, len(p) * us_per_byte))
                     elif idx_p + 1 < len(pkts):
                         # Tiny spacing only between packets inside a multi-packet burst
