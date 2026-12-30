@@ -226,6 +226,17 @@ def _keyclick(c64: C64Session, enabled: bool) -> None:
     c64.mute_sid()
 
 
+def _send_flip_reliable(c64: C64Session, vic_bank: int, d018: int, d016: int, d011: int, extra_chunks: list[bytes] | None = None) -> None:
+    """Send an atomic FLIP (with optional register writes) 3x when live so mode switches never drop."""
+    chunks = list(extra_chunks or [])
+    chunks.append(chunk_flip(vic_bank, d018, d016=d016, d011=d011))
+    repeats = 1 if c64.dry_run else 3
+    for i in range(repeats):
+        c64.send_chunks(chunks)
+        if i + 1 < repeats:
+            time.sleep(0.035)
+
+
 def _write_line(c64: C64Session, row: int, text: str, color: int = 14, delay: float = 0.0, sound: bool = True) -> None:
     codes = to_c64_screen_codes(text)
     if delay <= 0 or c64.dry_run:
@@ -288,58 +299,74 @@ def main() -> None:
         c64.send_chunks([
             chunk_mem_rle(0x3000, b" " * 1000),
             chunk_mem_rle(0xD800, b"\x0E" * 1000),
-            chunk_mem_write(0xD021, b"\x06"),
-            chunk_mem_write(0xD020, b"\x0E"),
-            chunk_flip(0, 0xC4, d016=0x08, d011=0x1B),
         ])
         if not args.dry_run:
-            time.sleep(0.05)
+            time.sleep(0.04)
+        _send_flip_reliable(
+            c64, 0, 0xC4, 0x08, 0x1B,
+            extra_chunks=[chunk_mem_write(0xD021, b"\x06"), chunk_mem_write(0xD020, b"\x0E")],
+        )
+        if not args.dry_run:
+            time.sleep(0.15)
         _write_line(c64, 1, "    **** COMMODORE 64 BASIC V2 ****", 14, sound=sound)
         _write_line(c64, 3, " 64K RAM SYSTEM  38911 BASIC BYTES FREE", 14, sound=sound)
         _write_line(c64, 5, "READY.", 14, sound=sound)
 
+        # Silently preload both horror bitmap banks behind the comforting blue screen!
         for bmp, bidx in ((glass_bmp, 0), (scream_bmp, 1)):
             pkts, seq = build_bitmap_packets(bmp, bank_idx=bidx, start_seq=c64.seq, clear_overlays=False)
             for p in pkts:
                 c64._emit(p)
                 if not args.dry_run:
-                    time.sleep(max(0.015, len(p) * 0.00010))
+                    time.sleep(max(0.020, len(p) * 0.00012))
             c64.seq = seq
 
+        # Act 1: Hold innocent BASIC V2 screen, then type by itself
+        if not args.dry_run:
+            time.sleep(4.0)
+        _write_line(c64, 6, 'LOAD "HELLO",8,1', 14, delay=0.14, sound=sound)
         if not args.dry_run:
             time.sleep(2.0)
-        _write_line(c64, 6, 'LOAD "HELLO",8,1', 14, delay=0.11, sound=sound)
-        if not args.dry_run:
-            time.sleep(0.6)
             for i in range(15, -1, -1):
                 c64.send_chunks([chunk_mem_write(0x3000 + 6 * 40 + i, b" ")])
-                time.sleep(0.04)
-            time.sleep(0.5)
-        c64.send_chunks([chunk_mem_write(0xD020, b"\x06"), chunk_mem_write(0xD021, b"\x00")])
-        _write_line(c64, 6, "ARE YOU ALONE?", 1, delay=0.18, sound=sound)
-        if not args.dry_run:
-            time.sleep(1.2)
+                time.sleep(0.06)
+            time.sleep(1.0)
 
-        c64.send_chunks([chunk_mem_write(0xD020, b"\x00")])
-        _write_line(c64, 8, "I CAN HEAR YOU BREATHING.", 2, delay=0.10, sound=sound)
-        if not args.dry_run:
-            time.sleep(0.5)
-        _write_line(c64, 10, "DON'T TURN AROUND.", 2, delay=0.11, sound=sound)
-        if not args.dry_run:
-            time.sleep(0.4)
-        stream_digi(c64, w1, rate_hz=5500)
-        if not args.dry_run:
-            time.sleep(0.35)
-
+        # Act 2: Cut to pure BLACK screen with crisp white/red text (re-assert text FLIP!)
+        _send_flip_reliable(
+            c64, 0, 0xC4, 0x08, 0x1B,
+            extra_chunks=[chunk_mem_write(0xD020, b"\x00"), chunk_mem_write(0xD021, b"\x00")],
+        )
         c64.send_chunks([
-            chunk_flip(1, BITMAP_D018, d016=HIRES_D016, d011=BITMAP_D011),
-            chunk_mem_write(0xD020, b"\x00"),
-            chunk_sid_frame(build_drone_sid(46.2, 65.4, noise_hz=160, vol=13, cutoff=280, ntsc=args.ntsc) if sound else bytes(25)),
+            chunk_mem_rle(0x3000, b" " * 1000),
+            chunk_mem_rle(0xD800, b"\x01" * 1000),
         ])
         if not args.dry_run:
-            time.sleep(1.4)
+            time.sleep(1.5)
+        _write_line(c64, 8, "ARE YOU ALONE?", 1, delay=0.20, sound=sound)
+        if not args.dry_run:
+            time.sleep(2.8)
+        _write_line(c64, 11, "I CAN HEAR YOU BREATHING.", 2, delay=0.13, sound=sound)
+        if not args.dry_run:
+            time.sleep(2.2)
+        _write_line(c64, 14, "DON'T TURN AROUND.", 2, delay=0.14, sound=sound)
+        if not args.dry_run:
+            time.sleep(1.5)
+        stream_digi(c64, w1, rate_hz=5500)
+        if not args.dry_run:
+            time.sleep(1.5)
 
-        scare_frames = int(3.6 * hz)
+        # Act 3: Reveal pale face & skeletal handprints pressed against the CRT glass
+        _send_flip_reliable(
+            c64, 1, BITMAP_D018, HIRES_D016, BITMAP_D011,
+            extra_chunks=[chunk_mem_write(0xD020, b"\x00")],
+        )
+        if sound:
+            c64.send_chunks([chunk_sid_frame(build_drone_sid(46.2, 65.4, noise_hz=160, vol=13, cutoff=280, ntsc=args.ntsc))])
+        if not args.dry_run:
+            time.sleep(3.0)
+
+        scare_frames = int(4.0 * hz)
         for f in range(scare_frames):
             bank = 2 if (f % 3 < 2) else 1
             sf1 = 880.0 - 420.0 * (f / scare_frames) + 160.0 * math.sin(f * 1.1)
@@ -358,24 +385,28 @@ def main() -> None:
             if not args.dry_run:
                 time.sleep(1.0 / hz)
 
+        # Act 4: Sudden dead silence back to black text screen
         c64.mute_sid()
         c64.clear_raster()
         c64.send_chunks([
             chunk_mem_rle(0x3000, b" " * 1000),
             chunk_mem_rle(0xD800, b"\x02" * 1000),
-            chunk_mem_write(0xD021, b"\x00"),
-            chunk_mem_write(0xD020, b"\x00"),
-            chunk_flip(0, 0xC4, d016=0x08, d011=0x1B),
         ])
         if not args.dry_run:
-            time.sleep(0.8)
+            time.sleep(0.05)
+        _send_flip_reliable(
+            c64, 0, 0xC4, 0x08, 0x1B,
+            extra_chunks=[chunk_mem_write(0xD021, b"\x00"), chunk_mem_write(0xD020, b"\x00")],
+        )
+        if not args.dry_run:
+            time.sleep(2.0)
         _write_line(c64, 11, "             READY.", 14, sound=sound)
         if not args.dry_run:
-            time.sleep(0.9)
-        _write_line(c64, 13, "           GOODNIGHT.", 2, delay=0.14, sound=sound)
+            time.sleep(2.2)
+        _write_line(c64, 13, "           GOODNIGHT.", 2, delay=0.18, sound=sound)
         stream_digi(c64, w2, rate_hz=5500)
         if not args.dry_run:
-            time.sleep(0.8)
+            time.sleep(1.5)
         c64.mute_sid()
         c64.stop_digi()
         print("[haunted] Done. Sleep well.")
