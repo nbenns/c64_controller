@@ -217,7 +217,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=6400, help="Target UDP port")
     parser.add_argument("--ntsc", action="store_true", help="Use NTSC timing")
     parser.add_argument("--filter", default="war", help="'war' (default), 'all', or comma-separated keywords")
-    parser.add_argument("--page-seconds", type=float, default=12.0, help="Auto-advance interval per page")
+    parser.add_argument("--page-seconds", type=float, default=0.0, help="Auto-advance interval per page (0 = manual only)")
     parser.add_argument("--refresh-seconds", type=float, default=300.0, help="RSS refresh interval")
     parser.add_argument("--dry-run", action="store_true", help="Render offline sample without UDP")
     parser.add_argument("--test", action="store_true", help="Run automated self-tests")
@@ -330,7 +330,7 @@ def main() -> None:
                     last_refresh_ts = now
                     changed = True
 
-                if now - last_page_ts >= args.page_seconds:
+                if args.page_seconds > 0 and now - last_page_ts >= args.page_seconds:
                     page = (page + 1) % total_pages
                     last_page_ts = now
                     changed = True
