@@ -17,7 +17,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from host.python.bitmap import build_bitmap_packets
 from host.python.decoder import apply_chunk_to_ram, apply_packets_to_ram
-from host.python.palette import C64BitmapFrame, encode_hires_color_frame, encode_hires_frame, encode_hires_gray_frame
+from host.python.palette import (
+    C64BitmapFrame, encode_hires_color_frame, encode_hires_frame,
+    encode_hires_gray_frame, temporal_smooth,
+)
 from host.python.protocol import (
     DIGI_RATE_NTSC, DIGI_RATE_PAL, MAX_UCI_PACKET_BYTES, SID_CLOCK_NTSC,
     SID_CLOCK_PAL, build_packet, chunk_ack_req, chunk_digi_pcm,
@@ -256,6 +259,22 @@ def run_self_tests() -> None:
     assert hg_seff == hg_s1
     print(f"[av-test]   hires-gray : {len(set(hg_s0))} unique gray pairs, attr_delta={sum(len(c) for c in hg_sc)}B PASSED")
 
+    # Verify per-cell $4000 hysteresis locks noisy boundary walls while switching immediately on real motion
+    wall_a = bytes([96] * (320 * 200))   # just below dk-gray(74)/gray(123) midpoint (~98.5)
+    wall_b = bytes([101] * (320 * 200))  # ±5 luma webcam noise crosses midpoint!
+    wall_c = bytes([145] * (320 * 200))  # real motion jump -> must switch immediately
+    wb0, ws0 = encode_hires_gray_frame(wall_a, style="clean", attr_deadband=18)
+    wb1, ws1 = encode_hires_gray_frame(wall_b, wb0, ws0, style="clean", attr_deadband=18)
+    wb2, ws2 = encode_hires_gray_frame(wall_c, wb1, ws1, style="clean", attr_deadband=18)
+    assert ws1 == ws0, "attr_deadband failed to hold noisy boundary wall"
+    assert ws2 != ws0, "attr_deadband failed to switch on real motion jump"
+    # Verify temporal_smooth blends ±4 noise while passing Δ=40 motion straight through
+    sm_base = bytes([100, 100])
+    sm_in = bytes([104, 140])
+    sm_out = temporal_smooth(sm_in, sm_base, thresh=14)
+    assert sm_out == bytes([101, 140]), f"unexpected temporal_smooth output: {list(sm_out)}"
+    print("[av-test]   anti-flicker: attr_deadband + motion-adaptive temporal_smooth PASSED")
+
     # Verify sparse delta wins over span encoding when only a few scattered bytes change
     base_buf = bytes(1000)
     mut = bytearray(base_buf)
@@ -294,7 +313,9 @@ def main() -> None:
     parser.add_argument("--hires-style", choices=["clean", "wide", "dither"], default="clean",
                         help="Hires encoding style: clean (fast crisp), wide (160x100 2x2), dither (Bayer)")
     parser.add_argument("--brightness", type=float, default=1.0,
-                        help="Luma brightness multiplier for hires / hires-color (e.g. 1.25 lifts shadows; default: 1.0)")
+                        help="Luma brightness multiplier for hires / hires-gray / hires-color (e.g. 1.25 lifts shadows; default: 1.0)")
+    parser.add_argument("--attr-deadband", type=int, default=18,
+                        help="Per-cell $4000 color hysteresis in hires-gray/hires-color delta mode (0 disables; default: 18)")
     parser.add_argument("--no-xor", action="store_true",
                         help="Use stateless cell-aligned updates in hires mode (immune to XOR ghosting)")
     parser.add_argument("--full-frame", action="store_true",
@@ -399,6 +420,7 @@ def main() -> None:
         tone_state = [0.0, 0]
         prev_encoded: bytes | None = None
         prev_screen: bytes | None = None
+        prev_raw_v: bytes | None = None
         full_bank_idx = 0
         opened_tx_sock = False
         start_time = time.monotonic()
@@ -544,11 +566,15 @@ def main() -> None:
                             max_bytes=2000 if args.full_frame else max_vid_bytes, is_nibble=True,
                         )
                     elif args.mode in ("hires-gray", "hires-color"):
+                        # Motion-adaptive temporal denoise kills sensor grain without smearing motion
+                        smooth_v = temporal_smooth(raw_v, prev_raw_v, thresh=14)
+                        prev_raw_v = raw_v
                         parity = (frame & 1) if (args.interlace and prev_encoded is not None) else None
                         enc_fn = encode_hires_gray_frame if args.mode == "hires-gray" else encode_hires_color_frame
                         encoded, scr_attr = enc_fn(
-                            raw_v, prev_encoded, prev_screen, style=args.hires_style,
+                            smooth_v, prev_encoded, prev_screen, style=args.hires_style,
                             interlace_parity=parity, brightness=args.brightness,
+                            attr_deadband=args.attr_deadband,
                         )
                         attr_chunks, prev_screen, sp_a, sn_a = build_delta_chunks(
                             HIRES_SCR_ADDR, scr_attr, prev_screen, max_bytes=450
@@ -562,6 +588,13 @@ def main() -> None:
                             bmp_chunks, prev_encoded, sp_cnt, sn_cnt = build_xor_rle_chunks(
                                 base_addr, encoded, prev_encoded, max_bytes=bmp_budget
                             )
+                            # Self-healing rolling keyframe strip (1 row = 320 B bitmap + 40 B attrs)
+                            if (frame % 2) == 0 and sum(len(c) for c in attr_chunks) + sum(len(c) for c in bmp_chunks) < max_vid_bytes - 220:
+                                r_off = heal_row * 320
+                                a_off = heal_row * 40
+                                bmp_chunks.append(chunk_mem_auto(HIRES_SCR_ADDR + a_off, scr_attr[a_off : a_off + 40]))
+                                bmp_chunks.append(chunk_mem_auto(base_addr + r_off, encoded[r_off : r_off + 320]))
+                                heal_row = (heal_row + 1) % 25
                         vid_chunks = attr_chunks + bmp_chunks
                         sp_cnt += sp_a
                         sn_cnt += sn_a

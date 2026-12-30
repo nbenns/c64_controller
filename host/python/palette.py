@@ -61,6 +61,22 @@ def nearest_c64(rgb: tuple[int, int, int], allowed: list[int] | None = None) -> 
     return best_idx
 
 
+def temporal_smooth(raw: bytes, prev_raw: bytes | None, thresh: int = 14) -> bytes:
+    """Motion-adaptive temporal denoise: blends sensor noise (|Δ| < thresh), passes motion straight through."""
+    if prev_raw is None or len(prev_raw) != len(raw) or thresh <= 0 or raw == prev_raw:
+        return raw
+    out = bytearray(len(raw))
+    for i in range(len(raw)):
+        a = raw[i]
+        b = prev_raw[i]
+        d = a - b
+        if -thresh < d < thresh:
+            out[i] = (a + b * 3) >> 2
+        else:
+            out[i] = a
+    return bytes(out)
+
+
 def encode_hires_color_frame(
     rgb_320x200: bytes,
     prev_bitmap: bytes | None = None,
@@ -69,6 +85,7 @@ def encode_hires_color_frame(
     style: str = "clean",
     interlace_parity: int | None = None,
     brightness: float = 1.0,
+    attr_deadband: int = 18,
 ) -> tuple[bytes, bytes]:
     """Encode 320x200 RGB24 -> (bitmap_8000b, screen_1000b) true 16-color C64 hires.
 
@@ -103,9 +120,12 @@ def encode_hires_color_frame(
 
             # Fast 9-point palette histogram for dominant fg/bg pair
             counts: dict[int, int] = {}
+            samples_rgb: list[tuple[int, int, int]] = []
             for sx, sy in sample_pts:
                 off = ((y0 + sy) * 320 + x0 + sx) * 3
-                c = lut[((rgb_320x200[off] & 0xF0) << 4) | (rgb_320x200[off + 1] & 0xF0) | (rgb_320x200[off + 2] >> 4)]
+                r, g, b = rgb_320x200[off], rgb_320x200[off + 1], rgb_320x200[off + 2]
+                samples_rgb.append((r, g, b))
+                c = lut[((r & 0xF0) << 4) | (g & 0xF0) | (b >> 4)]
                 counts[c] = counts.get(c, 0) + 1
             ranked = sorted(counts.items(), key=lambda kv: kv[1], reverse=True)
             c0 = ranked[0][0]
@@ -120,6 +140,22 @@ def encode_hires_color_frame(
                 else:
                     c_fg, c_bg = c1, c0
                 single = False
+
+            # Per-cell $4000 attribute hysteresis: suppress boundary chatter on sensor noise
+            if use_prev and attr_deadband > 0:
+                prev_attr = prev_screen[cell]
+                p_fg, p_bg = (prev_attr >> 4) & 0x0F, prev_attr & 0x0F
+                if (c_fg != p_fg) or (c_bg != p_bg):
+                    pfg_rgb, pbg_rgb = C64_PALETTE[p_fg], C64_PALETTE[p_bg]
+                    cfg_rgb, cbg_rgb = C64_PALETTE[c_fg], C64_PALETTE[c_bg]
+                    err_prev = sum(min(color_dist2(s, pfg_rgb), color_dist2(s, pbg_rgb)) for s in samples_rgb)
+                    err_new = sum(min(color_dist2(s, cfg_rgb), color_dist2(s, cbg_rgb)) for s in samples_rgb)
+                    if err_prev - err_new < attr_deadband * 600:
+                        c_fg, c_bg = p_fg, p_bg
+                        single = (p_fg == p_bg) or (
+                            all(color_dist2(s, pfg_rgb) < color_dist2(s, pbg_rgb) for s in samples_rgb)
+                            and p_bg == 0
+                        )
 
             out_scr[cell] = (c_fg << 4) | c_bg
             fg_l = luma_tbl[c_fg]
@@ -215,6 +251,7 @@ def encode_hires_gray_frame(
     style: str = "clean",
     interlace_parity: int | None = None,
     brightness: float = 1.0,
+    attr_deadband: int = 18,
 ) -> tuple[bytes, bytes]:
     """Encode 320x200 grayscale -> (bitmap_8000b, screen_1000b) true 5-level C64 grayscale.
 
@@ -251,8 +288,14 @@ def encode_hires_gray_frame(
             hi_v = vals[7]  # p89 outlier-resistant high
 
             if hi_v - lo_v < 22:
-                # Flat cell: solid nearest gray, zero shimmer
+                # Flat cell: solid nearest gray, with hysteresis so walls never flicker
                 c_fg = _nearest_gray_idx(vals[4])
+                if use_prev and attr_deadband > 0:
+                    prev_attr = prev_screen[cell]
+                    p_fg, p_bg = (prev_attr >> 4) & 0x0F, prev_attr & 0x0F
+                    if p_bg == 0 and p_fg != c_fg:
+                        if abs(vals[4] - luma_tbl[p_fg]) <= abs(vals[4] - luma_tbl[c_fg]) + attr_deadband:
+                            c_fg = p_fg
                 out_scr[cell] = (c_fg << 4) | 0x00
                 fill_b = 0xFF if c_fg != 0 else 0x00
                 for py in range(8):
@@ -265,6 +308,13 @@ def encode_hires_gray_frame(
 
             c_bg = _nearest_gray_idx(lo_v)
             c_fg = _nearest_gray_idx(hi_v)
+            if use_prev and attr_deadband > 0:
+                prev_attr = prev_screen[cell]
+                p_fg, p_bg = (prev_attr >> 4) & 0x0F, prev_attr & 0x0F
+                if p_bg != c_bg and abs(lo_v - luma_tbl[p_bg]) <= abs(lo_v - luma_tbl[c_bg]) + attr_deadband:
+                    c_bg = p_bg
+                if p_fg != c_fg and abs(hi_v - luma_tbl[p_fg]) <= abs(hi_v - luma_tbl[c_fg]) + attr_deadband:
+                    c_fg = p_fg
             if luma_tbl[c_fg] < luma_tbl[c_bg]:
                 c_fg, c_bg = c_bg, c_fg
             if c_fg == c_bg:
