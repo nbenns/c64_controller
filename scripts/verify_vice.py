@@ -66,6 +66,9 @@ def build_and_test_host_lib() -> bool:
     if res.returncode != 0:
         return False
     res = subprocess.run([sys.executable, "-m", "host.python.lcars", "--test"])
+    if res.returncode != 0:
+        return False
+    res = subprocess.run([sys.executable, "-m", "host.python.horror", "--test"])
     return res.returncode == 0
 
 

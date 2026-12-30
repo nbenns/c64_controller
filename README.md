@@ -280,6 +280,7 @@ python3 -m host.python.client --test
 python3 -m host.python.canvas --test
 python3 -m host.python.mcp_server --test
 python3 -m host.python.lcars --test
+python3 -m host.python.horror --test
 python3 tools/check_consistency.py
 python3 tools/test_uci_prg.py
 python3 -m host.python.tests.test_integration
@@ -351,6 +352,12 @@ Audio flags: `--audio-rate HZ` (default `3000`), `--audio-device NAME`, `--gain 
 ```bash
 python3 -m host.python.lcars --host <C64_IP> --ntsc               # 15s pulsing LED pips + TNG chime
 python3 -m host.python.lcars --host <C64_IP> --ntsc --duration 0 --hold
+```
+
+#### `host/python/horror.py` — Haunted CRT Horror Sequence
+```bash
+python3 -m host.python.horror --host <C64_IP> --ntsc               # 16s 4-act scare sequence
+python3 -m host.python.horror --host <C64_IP> --ntsc --hold        # keep final skull visible
 ```
 
 #### `host/python/movie.py` — REU Full-Screen Movie Encoder & Remote Player
