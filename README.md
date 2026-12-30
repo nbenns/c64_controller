@@ -284,6 +284,7 @@ python3 -m host.python.horror --test
 python3 -m host.python.haunted_basic --test
 python3 -m host.python.cyberpunk --test
 python3 -m host.python.game --test
+python3 -m host.python.dungeon --test
 python3 tools/check_consistency.py
 python3 tools/test_uci_prg.py
 python3 -m host.python.tests.test_integration
@@ -374,6 +375,14 @@ python3 -m host.python.haunted_basic --host <C64_IP> --ntsc --hold # leave GOODN
 ```bash
 python3 -m host.python.cyberpunk --host <C64_IP> --ntsc            # 18s skyline + spinners + synthwave
 python3 -m host.python.cyberpunk --host <C64_IP> --ntsc --duration 0 --hold
+```
+
+#### `host/python/dungeon.py` — CRYPT OF ETHER (2-Player Co-op Dungeon Crawler)
+Host-coordinated **4×4 (16-room)** flip-screen dungeon crawler with independent cameras per hero (zero scrolling lag, zero Color RAM streaks!). **P1 (Knight)** plays on the real C64 (Joystick 2/1 or `WASD`+`SPACE`); **P2 (Mage)** plays in a C64-styled Web CRT viewport at `http://127.0.0.1:8080` *(VICE does not emulate Ultimate II+ UCI, so the web client stands in for P2 — or pass `--solo`)*. Split up to grab both keys (`(3,0)` & `(2,3)`), track each other via HUD coords, meet in the same room to see & revive each other, and slay the **Lich** in `(3,3)`!
+```bash
+python3 -m host.python.dungeon --host <C64_IP> --ntsc             # P1 on C64 + P2 in Web CRT
+python3 -m host.python.dungeon --host <C64_IP> --ntsc --web-host 0.0.0.0  # P2 from laptop/phone
+python3 -m host.python.dungeon --host <C64_IP> --ntsc --solo      # single-player C64
 ```
 
 #### `host/python/game.py` — GRAVITY SIEGE (Interactive 60 fps Arcade Game)
