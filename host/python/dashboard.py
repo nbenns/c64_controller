@@ -11,7 +11,7 @@ Panels:
   - MEMORY : Used/Total GB (from /proc/meminfo), bar meter & swap %
   - SYSTEM : Load avg, uptime, CPU temp & root disk usage bar
   - NET    : Live RX/TX KB/s (from /proc/net/dev) & bandwidth sparkline
-  - WEATHER: Live Bowmanville, ON conditions (open-meteo.com, every 15 min, no API key)
+  - WEATHER: Live local weather (auto-detected or via --lat/--lon/--city; open-meteo.com, no API key)
   - GIT    : Current branch, clean/dirty state & ahead count (refreshed every 30 s)
 
 Glanceable C64 Border ($D020):
@@ -24,8 +24,8 @@ Optional C64 controls (via INPUT_STATE 0xB6):
   - R        : refresh weather + git immediately
 
 Usage:
-    python3 -m host.python.dashboard --host 10.0.0.34 --ntsc
-    python3 -m host.python.dashboard --host 10.0.0.34 --ntsc --lat 43.91 --lon -78.69 --city "BOWMANVILLE"
+    python3 -m host.python.dashboard --host <C64_IP> --ntsc
+    python3 -m host.python.dashboard --host <C64_IP> --ntsc --lat 40.71 --lon -74.01 --city "NYC"
     python3 -m host.python.dashboard --test
 """
 
@@ -183,10 +183,10 @@ class GitInfo:
 class MetricsCollector:
     """Zero-dependency Linux /proc + open-meteo + git metrics collector."""
 
-    def __init__(self, lat: float = 43.91, lon: float = -78.69, city: str = "BOWMANVILLE"):
+    def __init__(self, lat: float | None = None, lon: float | None = None, city: str | None = None):
         self.lat = lat
         self.lon = lon
-        self.city = city.upper()[:12]
+        self.city = (city or "WEATHER").upper()[:12]
         self.hostname = socket.gethostname().split(".")[0].upper()[:12]
         self.lan_ip = self._detect_ip()
         self.prev_cpu: tuple[int, int] | None = None
@@ -197,6 +197,21 @@ class MetricsCollector:
         self.git = GitInfo()
         self.last_weather_ts = 0.0
         self.last_git_ts = 0.0
+
+    def detect_location(self) -> None:
+        """Auto-detect approximate city/lat/lon when --lat/--lon are omitted."""
+        if self.lat is not None and self.lon is not None:
+            return
+        try:
+            url = "http://ip-api.com/json/?fields=status,city,lat,lon"
+            data = json.loads(urllib.request.urlopen(url, timeout=4).read().decode("utf-8"))
+            if data.get("status") == "success":
+                self.lat = float(data["lat"])
+                self.lon = float(data["lon"])
+                if self.city == "WEATHER" and data.get("city"):
+                    self.city = str(data["city"]).upper()[:12]
+        except Exception:
+            pass
 
     @staticmethod
     def _detect_ip() -> str:
@@ -305,6 +320,11 @@ class MetricsCollector:
         if not force and self.last_weather_ts and (now - self.last_weather_ts) < 900.0:
             return
         self.last_weather_ts = now
+        if self.lat is None or self.lon is None:
+            self.detect_location()
+        if self.lat is None or self.lon is None:
+            self.weather.cond = "SET --LAT/--LON"
+            return
         try:
             url = (
                 f"https://api.open-meteo.com/v1/forecast?latitude={self.lat}&longitude={self.lon}"
@@ -462,7 +482,8 @@ class DashboardCanvas:
         self.put_text(2, 18, w.cond, max_w=16)
         self.put_text(2, 19, wn_str, max_w=16)
         self.put_text(2, 20, f"UPD {w.updated}", max_w=16)
-        self.put_text(2, 21, f"{m.lat:5.2f} {m.lon:6.2f}", max_w=16)
+        coord_s = f"{m.lat:5.2f} {m.lon:6.2f}" if (m.lat is not None and m.lon is not None) else "AUTO-DETECT OFF"
+        self.put_text(2, 21, coord_s, max_w=16)
 
         # GIT panel
         g = m.git
@@ -511,7 +532,7 @@ def _compute_health(cpu: float, mem_p: float, temp: float | None) -> tuple[str, 
 def run_self_tests() -> None:
     print("[dashboard-test] Verifying hires layout, bars, sparklines & cell diffing...")
     cv = DashboardCanvas()
-    m = MetricsCollector(city="BOWMANVILLE")
+    m = MetricsCollector(lat=40.71, lon=-74.01, city="LOCAL")
     m.weather = WeatherInfo(temp_c=-2.5, wind_kmh=14.0, cond="PT CLOUDY", updated="14:30")
     m.git = GitInfo(branch="master", state="CLEAN", ahead=0, commit="abc1234")
     cv.build_static_layout(m.hostname, m.city)
@@ -531,12 +552,12 @@ def run_self_tests() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="C64 Desk Companion — Live System/Weather/Git Dashboard")
-    parser.add_argument("--host", default="10.0.0.34", help="Ultimate II+ IP address")
+    parser.add_argument("--host", default="192.168.1.64", help="Ultimate II+ IP address")
     parser.add_argument("--port", type=int, default=6400, help="Target UDP port")
     parser.add_argument("--ntsc", action="store_true", help="Use NTSC timing")
-    parser.add_argument("--lat", type=float, default=43.91, help="Weather latitude (default: Bowmanville, ON)")
-    parser.add_argument("--lon", type=float, default=-78.69, help="Weather longitude")
-    parser.add_argument("--city", default="BOWMANVILLE", help="Weather panel label")
+    parser.add_argument("--lat", type=float, default=None, help="Weather latitude (optional; auto-detected if omitted)")
+    parser.add_argument("--lon", type=float, default=None, help="Weather longitude (optional; auto-detected if omitted)")
+    parser.add_argument("--city", default=None, help="Weather panel label (optional; auto-detected if omitted)")
     parser.add_argument("--no-weather", action="store_true", help="Disable open-meteo weather fetches")
     parser.add_argument("--no-alerts", action="store_true", help="Disable SID alert chime on WARN/ALERT")
     parser.add_argument("--border", choices=["status", "black", "copper"], default="black", help="Initial border mode")
