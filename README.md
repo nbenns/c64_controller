@@ -379,7 +379,7 @@ python3 -m host.python.cyberpunk --host <C64_IP> --ntsc --duration 0 --hold
 ```
 
 #### `host/python/dashboard.py` — C64 Desk Companion Dashboard
-Live 1 Hz cell-diffed 320×200 hires hardware dashboard showing **clock/date**, **CPU % + sparkline**, **RAM/swap bars**, **load/uptime/temp/disk**, **live RX/TX network + sparkline**, **local weather** (auto-detected or `--lat`/`--lon`/`--city` via `open-meteo.com`, no API key), and **Git branch/state/HEAD** — with C64 keyboard/joystick controls (`B`/Fire cycles border mode: `black` / `status` / `copper` at 50/60 Hz, `R` refreshes weather & git).
+Live 1 Hz cell-diffed 320×200 hires hardware dashboard showing **clock/date**, **CPU % + sparkline + GPU usage/temp** (`nvidia-smi`/AMD sysfs), **RAM/swap bars**, **load/uptime/Docker or Podman containers/temp/disk**, **live RX/TX network + sparkline**, **local weather** (auto-detected or `--lat`/`--lon`/`--city` via `open-meteo.com`, no API key), and **Git branch/state/HEAD + GitHub Actions CI status** (`gh` CLI or REST API). Includes **50/60 Hz border modes** (`B`/Fire cycles `black` / `status` [green, amber on CI run, pulsing red on alert/CI fail] / smooth `copper`; `R` refreshes) and **non-blocking spoken `DIGI_PCM` alerts** (`--no-voice` / `--no-alerts` to mute).
 ```bash
 python3 -m host.python.dashboard --host <C64_IP> --ntsc
 python3 -m host.python.dashboard --host <C64_IP> --ntsc --border status

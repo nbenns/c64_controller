@@ -7,17 +7,20 @@ flicker, zero Color RAM streaks, minimal UDP traffic (< 250 B/s steady state)!
 
 Panels:
   - Header : Clock (HH:MM:SS), Date, Hostname
-  - CPU    : Live % (from /proc/stat), bar meter & rolling sparkline graph
-  - MEMORY : Used/Total GB (from /proc/meminfo), bar meter & swap %
-  - SYSTEM : Load avg, uptime, CPU temp & root disk usage bar
-  - NET    : Live RX/TX KB/s (from /proc/net/dev) & bandwidth sparkline
+  - CPU    : Live % (/proc/stat), bar meter, sparkline & GPU usage/temp (nvidia/amd/sysfs)
+  - MEMORY : Used/Total GB (/proc/meminfo), bar meter & swap %
+  - SYSTEM : Load avg, uptime, running Docker/Podman containers, CPU temp & disk bar
+  - NET    : Live RX/TX KB/s (/proc/net/dev) & bandwidth sparkline
   - WEATHER: Live local weather (auto-detected or via --lat/--lon/--city; open-meteo.com, no API key)
-  - GIT    : Current branch, clean/dirty state & ahead count (refreshed every 30 s)
+  - GIT/CI : Current branch, clean/dirty state, HEAD commit & GitHub Actions status
 
-Glanceable C64 Border ($D020):
-  - Black/Green : healthy (default border: black, optional --status-border)
-  - Yellow      : elevated CPU (>= 75%) or RAM (>= 85%)
-  - Red + chime : alert (CPU >= 90%, RAM >= 92%, or temp >= 85 C)
+Glanceable C64 Border ($D020 / RASTER_LIST):
+  - Black        : quiet black border
+  - Status       : green = OK, yellow = WARN / CI running, pulsing red = ALERT / CI failed
+  - Copper       : smooth 50/60 Hz sine-wave copper bar
+
+Spoken Alerts (DIGI_PCM 5.5 kHz via espeak-ng + ffmpeg, non-blocking):
+  - Announces CI failure/recovery, high CPU/RAM/temp alert, or container stop (--no-voice to disable)
 
 Optional C64 controls (via INPUT_STATE 0xB6):
   - B / Fire : cycle border mode (quiet black -> status color -> subtle copper)
@@ -30,14 +33,18 @@ Usage:
 """
 
 import argparse
+import contextlib
 import datetime
 import json
 import math
 import os
+import re
 import shutil
 import socket
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import urllib.request
 from collections import deque
@@ -50,7 +57,15 @@ if __package__ in (None, ""):
 from host.python.bitmap import build_bitmap_packets
 from host.python.client import C64Session
 from host.python.palette import C64BitmapFrame
-from host.python.protocol import JOY_FIRE, MAX_UCI_PACKET_BYTES, chunk_mem_write, chunk_raster_list, chunk_sid_frame
+from host.python.protocol import (
+    JOY_FIRE,
+    MAX_UCI_PACKET_BYTES,
+    chunk_digi_pcm,
+    chunk_mem_write,
+    chunk_raster_list,
+    chunk_sid_frame,
+    pack_u8_to_digi4,
+)
 from host.python.streamer import build_sid_registers
 
 # Crisp 5x7 bitmap font (1 glyph = 8 bytes = 1 C64 hires 8x8 cell!)
@@ -178,15 +193,88 @@ class GitInfo:
     state: str = "UNKNOWN"
     ahead: int = 0
     commit: str = "-------"
+    repo: str = ""
+    ci_status: str = "N/A"  # PASS, RUN, FAIL, NONE, N/A
+
+
+@dataclass
+class GpuInfo:
+    util_pct: float | None = None
+    temp_c: float | None = None
+
+
+def parse_github_repo(remote_url: str) -> str:
+    """Extract `owner/repo` from HTTPS or SSH GitHub remote URL."""
+    m = re.search(r"github\.com[:/]([^/\s]+)/([^/\s.]+)(?:\.git)?$", remote_url.strip())
+    return f"{m.group(1)}/{m.group(2)}" if m else ""
+
+
+def _speak_async(c64: C64Session, text: str, speak_lock: threading.Lock, rate_hz: int = 5500) -> None:
+    """Synthesize and stream a short DIGI_PCM alert on a background thread (non-blocking)."""
+    if c64.dry_run or not speak_lock.acquire(blocking=False):
+        return
+
+    def _run() -> None:
+        wav_path = ""
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+                wav_path = tf.name
+            subprocess.run(
+                ["espeak-ng", "-v", "en-us", "-s", "130", "-p", "42", "-a", "200", "-w", wav_path, text],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            lp = min(2600, int(rate_hz * 0.44))
+            res = subprocess.run(
+                [
+                    "ffmpeg", "-loglevel", "error", "-y", "-i", wav_path,
+                    "-af", f"highpass=f=200,lowpass=f={lp},acompressor=threshold=0.08:ratio=8:attack=2:release=50:makeup=3.5,dynaudnorm=f=75:g=5,alimiter=limit=0.95",
+                    "-ac", "1", "-ar", str(rate_hz), "-f", "u8", "-",
+                ],
+                check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            )
+            pcm = res.stdout
+            if len(pcm) < 2:
+                return
+            mean = sum(pcm) / len(pcm)
+            centered = bytes(max(0, min(255, int(round((b - mean) * 1.8 + 128)))) for b in pcm)
+            packed = pack_u8_to_digi4(centered, gain=1.0)
+            # Start DIGI_PCM FIRST so engine.prg doesn't reset $DD04/$DD05 back to 3576 Hz!
+            pos = 0
+            c64.send_chunks([chunk_digi_pcm(packed[: min(180, len(packed))])])
+            pos += min(180, len(packed))
+            c64.set_digi_rate(rate_hz)
+            time.sleep(0.012)
+            t0 = time.monotonic()
+            sent = 0
+            while pos < len(packed):
+                seg = packed[pos : pos + 160]
+                c64.send_chunks([chunk_digi_pcm(seg)])
+                pos += len(seg)
+                sent += len(seg)
+                rem = (t0 + (sent * 2) / rate_hz) - time.monotonic()
+                if rem > 0:
+                    time.sleep(rem)
+            time.sleep(0.4)
+            c64.stop_digi()
+        except Exception:
+            pass
+        finally:
+            if wav_path:
+                with contextlib.suppress(OSError):
+                    os.remove(wav_path)
+            speak_lock.release()
+
+    threading.Thread(target=_run, daemon=True).start()
 
 
 class MetricsCollector:
-    """Zero-dependency Linux /proc + open-meteo + git metrics collector."""
+    """Zero-dependency Linux /proc + GPU + Docker/Podman + open-meteo + Git/CI collector."""
 
-    def __init__(self, lat: float | None = None, lon: float | None = None, city: str | None = None):
+    def __init__(self, lat: float | None = None, lon: float | None = None, city: str | None = None, repo: str | None = None):
         self.lat = lat
         self.lon = lon
         self.city = (city or "WEATHER").upper()[:12]
+        self.repo_override = repo
         self.hostname = socket.gethostname().split(".")[0].upper()[:12]
         self.lan_ip = self._detect_ip()
         self.prev_cpu: tuple[int, int] | None = None
@@ -195,8 +283,14 @@ class MetricsCollector:
         self.net_hist: deque[float] = deque([0.0] * 72, maxlen=72)
         self.weather = WeatherInfo()
         self.git = GitInfo()
+        self.gpu = GpuInfo()
+        self.containers: int | None = None
+        self.container_tool: str | None = shutil.which("docker") or shutil.which("podman")
         self.last_weather_ts = 0.0
         self.last_git_ts = 0.0
+        self.last_ci_ts = 0.0
+        self.last_ctr_ts = 0.0
+        self.last_gpu_ts = 0.0
 
     def detect_location(self) -> None:
         """Auto-detect approximate city/lat/lon when --lat/--lon are omitted."""
@@ -357,9 +451,111 @@ class MetricsCollector:
                 ahead = int(hdr.split("ahead ")[1].split("]")[0].split(",")[0])
             dirty = len(lines) > 1
             sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=3).stdout.strip()[:7]
-            self.git = GitInfo(branch=branch or "?", state="DIRTY" if dirty else "CLEAN", ahead=ahead, commit=sha or "-------")
+            repo = self.repo_override or parse_github_repo(
+                subprocess.run(["git", "remote", "get-url", "origin"], capture_output=True, text=True, timeout=3).stdout
+            )
+            self.git = GitInfo(
+                branch=branch or "?",
+                state="DIRTY" if dirty else "CLEAN",
+                ahead=ahead,
+                commit=sha or "-------",
+                repo=repo,
+                ci_status=self.git.ci_status,
+            )
         except Exception:
-            self.git = GitInfo()
+            self.git = GitInfo(ci_status=self.git.ci_status)
+
+    def refresh_gpu(self, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and self.last_gpu_ts and (now - self.last_gpu_ts) < 3.0:
+            return
+        self.last_gpu_ts = now
+        if shutil.which("nvidia-smi"):
+            try:
+                out = subprocess.run(
+                    ["nvidia-smi", "--query-gpu=utilization.gpu,temperature.gpu", "--format=csv,noheader,nounits"],
+                    capture_output=True, text=True, timeout=2,
+                ).stdout.strip().splitlines()
+                if out:
+                    u, t = [p.strip() for p in out[0].split(",")[:2]]
+                    self.gpu = GpuInfo(util_pct=float(u), temp_c=float(t))
+                    return
+            except Exception:
+                pass
+        # AMD/Intel sysfs fallback
+        drm = "/sys/class/drm"
+        if os.path.isdir(drm):
+            for card in sorted(os.listdir(drm)):
+                busy = os.path.join(drm, card, "device", "gpu_busy_percent")
+                if os.path.isfile(busy):
+                    try:
+                        with open(busy, "r", encoding="utf-8") as f:
+                            self.gpu = GpuInfo(util_pct=float(f.read().strip()), temp_c=None)
+                        return
+                    except Exception:
+                        pass
+        self.gpu = GpuInfo()
+
+    def refresh_containers(self, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and self.last_ctr_ts and (now - self.last_ctr_ts) < 10.0:
+            return
+        self.last_ctr_ts = now
+        if not self.container_tool:
+            self.containers = None
+            return
+        try:
+            out = subprocess.run([self.container_tool, "ps", "-q"], capture_output=True, text=True, timeout=3)
+            if out.returncode == 0:
+                self.containers = len([ln for ln in out.stdout.splitlines() if ln.strip()])
+        except Exception:
+            self.containers = None
+
+    def refresh_ci(self, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and self.last_ci_ts and (now - self.last_ci_ts) < 60.0:
+            return
+        self.last_ci_ts = now
+        repo = self.repo_override or self.git.repo
+        if not repo:
+            self.git.ci_status = "N/A"
+            return
+        # Prefer `gh` CLI when available (handles auth automatically)
+        if shutil.which("gh"):
+            try:
+                res = subprocess.run(
+                    ["gh", "run", "list", "--repo", repo, "--limit", "1", "--json", "status,conclusion"],
+                    capture_output=True, text=True, timeout=5,
+                )
+                if res.returncode == 0:
+                    runs = json.loads(res.stdout)
+                    if not runs:
+                        self.git.ci_status = "NONE"
+                        return
+                    st, conc = runs[0].get("status"), runs[0].get("conclusion")
+                    self.git.ci_status = "RUN" if st != "completed" else ("PASS" if conc == "success" else "FAIL")
+                    return
+            except Exception:
+                pass
+        # Fallback: GitHub REST API (public repos, or private with GITHUB_TOKEN)
+        try:
+            req = urllib.request.Request(
+                f"https://api.github.com/repos/{repo}/actions/runs?per_page=1",
+                headers={"Accept": "application/vnd.github+json", "User-Agent": "c64-dashboard"},
+            )
+            tok = os.environ.get("GITHUB_TOKEN")
+            if tok:
+                req.add_header("Authorization", f"Bearer {tok}")
+            data = json.loads(urllib.request.urlopen(req, timeout=5).read().decode("utf-8"))
+            runs = data.get("workflow_runs", [])
+            if not runs:
+                self.git.ci_status = "NONE"
+                return
+            st, conc = runs[0].get("status"), runs[0].get("conclusion")
+            self.git.ci_status = "RUN" if st != "completed" else ("PASS" if conc == "success" else "FAIL")
+        except Exception:
+            if self.git.ci_status == "N/A":
+                self.git.ci_status = "OFF"
 
 
 class DashboardCanvas:
@@ -440,7 +636,13 @@ class DashboardCanvas:
         self.put_glyphs(2, 4, bar_glyphs(cpu, width=16))
         self.put_text(2, 5, "HISTORY 72S", max_w=16)
         self.put_glyphs(2, 6, sparkline_glyphs(list(m.cpu_hist), max_val=100.0, width=16))
-        self.put_text(2, 7, f"PEAK {max(m.cpu_hist):4.0f}%", max_w=16)
+        gpu_s = (
+            f"GPU {m.gpu.util_pct:3.0f}%"
+            + (f" {m.gpu.temp_c:2.0f}C" if m.gpu.temp_c is not None else "")
+            if m.gpu.util_pct is not None
+            else "GPU N/A"
+        )
+        self.put_text(2, 7, f"PK {max(m.cpu_hist):3.0f}% {gpu_s}", max_w=16)
 
         # MEMORY panel
         used_g, tot_g, mem_p, sw_p = m.read_mem()
@@ -460,7 +662,8 @@ class DashboardCanvas:
         du = shutil.disk_usage("/")
         disk_p = du.used * 100.0 / max(1, du.total)
         self.put_text(2, 10, f"AVG {load_s}", max_w=16)
-        self.put_text(2, 11, f"UP  {m.read_uptime_str()}", max_w=16)
+        ctr_s = f"CT:{m.containers:02d}" if m.containers is not None else "CT:--"
+        self.put_text(2, 11, f"UP {m.read_uptime_str():6s} {ctr_s}", max_w=16)
         self.put_text(2, 12, f"TMP {temp:4.1f}C" if temp is not None else "TMP N/A", max_w=16)
         self.put_text(2, 13, f"DSK {disk_p:4.1f}%", max_w=16)
         self.put_glyphs(2, 14, bar_glyphs(disk_p, width=16))
@@ -491,7 +694,7 @@ class DashboardCanvas:
         self.put_text(22, 17, f"BR {g.branch}", max_w=16)
         self.put_text(22, 18, f"ST {g.state} {ahead_s}", max_w=16)
         self.put_text(22, 19, f"HD {g.commit}", max_w=16)
-        self.put_text(22, 20, f"MODE {border_mode}", max_w=16)
+        self.put_text(22, 20, f"CI {g.ci_status:4s} {border_mode[:3]}", max_w=16)
         self.put_text(22, 21, f"HLTH {status_label}", max_w=16)
 
     def to_bitmap_frame(self) -> C64BitmapFrame:
@@ -521,11 +724,11 @@ class DashboardCanvas:
         return chunks
 
 
-def _compute_health(cpu: float, mem_p: float, temp: float | None) -> tuple[str, int]:
-    if cpu >= 90.0 or mem_p >= 92.0 or (temp is not None and temp >= 85.0):
-        return ("ALERT", 2)   # red
-    if cpu >= 75.0 or mem_p >= 85.0 or (temp is not None and temp >= 75.0):
-        return ("WARN", 7)    # yellow
+def _compute_health(cpu: float, mem_p: float, temp: float | None, ci_status: str = "N/A") -> tuple[str, int]:
+    if cpu >= 90.0 or mem_p >= 92.0 or (temp is not None and temp >= 85.0) or ci_status == "FAIL":
+        return ("ALERT", 2)   # red (pulses in status mode)
+    if cpu >= 75.0 or mem_p >= 85.0 or (temp is not None and temp >= 75.0) or ci_status == "RUN":
+        return ("WARN", 7)    # amber / yellow
     return ("OK", 5)          # green
 
 
@@ -534,7 +737,14 @@ def run_self_tests() -> None:
     cv = DashboardCanvas()
     m = MetricsCollector(lat=40.71, lon=-74.01, city="LOCAL")
     m.weather = WeatherInfo(temp_c=-2.5, wind_kmh=14.0, cond="PT CLOUDY", updated="14:30")
-    m.git = GitInfo(branch="master", state="CLEAN", ahead=0, commit="abc1234")
+    m.git = GitInfo(branch="master", state="CLEAN", ahead=0, commit="abc1234", repo="octo/demo", ci_status="PASS")
+    m.gpu = GpuInfo(util_pct=37.0, temp_c=61.0)
+    m.containers = 4
+    assert parse_github_repo("git@github.com:octo/demo.git") == "octo/demo"
+    assert parse_github_repo("https://github.com/octo/demo.git") == "octo/demo"
+    assert _compute_health(10.0, 20.0, 45.0, "FAIL") == ("ALERT", 2)
+    assert _compute_health(10.0, 20.0, 45.0, "RUN") == ("WARN", 7)
+    assert _compute_health(10.0, 20.0, 45.0, "PASS") == ("OK", 5)
     cv.build_static_layout(m.hostname, m.city)
     cv.render_snapshot(m, "OK", "STATUS")
     bmp = cv.to_bitmap_frame()
@@ -559,7 +769,10 @@ def main() -> None:
     parser.add_argument("--lon", type=float, default=None, help="Weather longitude (optional; auto-detected if omitted)")
     parser.add_argument("--city", default=None, help="Weather panel label (optional; auto-detected if omitted)")
     parser.add_argument("--no-weather", action="store_true", help="Disable open-meteo weather fetches")
-    parser.add_argument("--no-alerts", action="store_true", help="Disable SID alert chime on WARN/ALERT")
+    parser.add_argument("--no-ci", action="store_true", help="Disable GitHub Actions CI status checks")
+    parser.add_argument("--repo", default=None, help="GitHub owner/repo for CI status (auto-detected from origin)")
+    parser.add_argument("--no-alerts", action="store_true", help="Disable SID chime and spoken alerts on WARN/ALERT")
+    parser.add_argument("--no-voice", action="store_true", help="Disable spoken DIGI_PCM alerts (keep SID chime)")
     parser.add_argument("--border", choices=["status", "black", "copper"], default="black", help="Initial border mode")
     parser.add_argument("--dry-run", action="store_true", help="Build packets without sending UDP")
     parser.add_argument("--test", action="store_true", help="Run automated self-tests")
@@ -569,10 +782,14 @@ def main() -> None:
         run_self_tests()
         return
 
-    metrics = MetricsCollector(lat=args.lat, lon=args.lon, city=args.city)
+    metrics = MetricsCollector(lat=args.lat, lon=args.lon, city=args.city, repo=args.repo)
     metrics.read_cpu_pct()  # prime baseline
     metrics.read_net_kbps()
     metrics.refresh_git(force=True)
+    metrics.refresh_gpu(force=True)
+    metrics.refresh_containers(force=True)
+    if not args.no_ci and not args.dry_run:
+        metrics.refresh_ci(force=True)
     if not args.no_weather and not args.dry_run:
         metrics.refresh_weather(force=True)
 
@@ -602,8 +819,15 @@ def main() -> None:
 
         print(f"[dashboard] Live on {args.host}:{args.port} (1 Hz delta updates; B/Fire=border, R=refresh, Ctrl+C=quit)")
         prev_health = "OK"
+        prev_ci = metrics.git.ci_status
+        prev_ctr = metrics.containers
         prev_btn = False
         copper_frame = 0
+        pulse_frame = 0
+        h_label = "OK"
+        h_col = 5
+        speak_lock = threading.Lock()
+        use_voice = (not args.no_alerts) and (not args.no_voice) and (shutil.which("espeak-ng") is not None)
         next_metrics = time.monotonic()
         hz = 60 if args.ntsc else 50
         copper_dt = 1.0 / hz
@@ -624,6 +848,10 @@ def main() -> None:
                     prev_btn = btn
                     if st.keys[2] & 0x02:  # R key
                         metrics.refresh_git(force=True)
+                        metrics.refresh_gpu(force=True)
+                        metrics.refresh_containers(force=True)
+                        if not args.no_ci:
+                            metrics.refresh_ci(force=True)
                         if not args.no_weather:
                             metrics.refresh_weather(force=True)
                         next_metrics = 0.0
@@ -634,13 +862,17 @@ def main() -> None:
                 if t_tick >= next_metrics:
                     next_metrics = t_tick + 1.0
                     metrics.refresh_git()
+                    metrics.refresh_gpu()
+                    metrics.refresh_containers()
+                    if not args.no_ci and not args.dry_run:
+                        metrics.refresh_ci()
                     if not args.no_weather and not args.dry_run:
                         metrics.refresh_weather()
 
                     cpu = metrics.cpu_hist[-1] if metrics.cpu_hist else 0.0
                     _, _, mem_p, _ = metrics.read_mem()
                     temp = metrics.read_temp_c()
-                    h_label, h_col = _compute_health(cpu, mem_p, temp)
+                    h_label, h_col = _compute_health(cpu, mem_p, temp, metrics.git.ci_status)
 
                     cv.render_snapshot(metrics, h_label, bmode.upper())
                     diffs = cv.diff_chunks()
@@ -660,29 +892,54 @@ def main() -> None:
                     if batch:
                         c64.send_chunks(batch)
 
-                    if bmode == "status":
-                        c64.send_chunks([chunk_mem_write(0xD020, bytes([h_col]))])
+                    if bmode == "status" and h_label != "ALERT":
+                        c64.send_chunks([chunk_raster_list([]), chunk_mem_write(0xD020, bytes([h_col]))])
                     elif bmode == "black":
                         c64.send_chunks([chunk_mem_write(0xD020, b"\x00")])
 
-                    if h_label == "ALERT" and prev_health != "ALERT" and not args.no_alerts:
-                        c64.send_chunks([chunk_sid_frame(build_sid_registers(880.0, gate=True, ntsc=args.ntsc))])
-                        if not args.dry_run:
-                            time.sleep(0.12)
-                        c64.mute_sid()
-                    prev_health = h_label
+                    # Alerts: spoken DIGI_PCM (non-blocking) or gentle SID chime
+                    ci_now = metrics.git.ci_status
+                    spoken_msg = ""
+                    if ci_now != prev_ci and prev_ci not in ("N/A", "OFF", "NONE"):
+                        if ci_now == "FAIL":
+                            spoken_msg = f"Build failed on {metrics.git.branch}."
+                        elif ci_now == "PASS" and prev_ci in ("FAIL", "RUN"):
+                            spoken_msg = f"Build passing on {metrics.git.branch}."
+                    elif prev_ctr is not None and metrics.containers is not None and metrics.containers < prev_ctr:
+                        spoken_msg = "Container stopped."
+                    elif h_label == "ALERT" and prev_health != "ALERT":
+                        spoken_msg = "System alert. High load."
 
-                # Smooth 50/60 fps border copper bar when in copper mode!
+                    if spoken_msg and not args.no_alerts:
+                        if use_voice:
+                            _speak_async(c64, spoken_msg, speak_lock)
+                        else:
+                            c64.send_chunks([chunk_sid_frame(build_sid_registers(880.0, gate=True, ntsc=args.ntsc))])
+                            if not args.dry_run:
+                                time.sleep(0.12)
+                            c64.mute_sid()
+
+                    prev_health = h_label
+                    prev_ci = ci_now
+                    prev_ctr = metrics.containers
+
+                # Smooth 50/60 fps border effects (copper wave OR pulsing red alert!)
                 if bmode == "copper":
                     y0 = int(134 + 78 * math.sin(copper_frame * 0.045))
                     pal = (6, 14, 3, 1, 3, 14, 6, 0)
                     splits = [(y0 + i * 4, 0x20, col) for i, col in enumerate(pal)]
                     c64.send_chunks([chunk_raster_list(splits)])
                     copper_frame += 1
+                elif bmode == "status" and h_label == "ALERT":
+                    # Smooth pulsing red alert border (black -> dark-red -> red -> lt-red!)
+                    pulse_col = (0, 2, 10, 2)[(pulse_frame // 8) % 4]
+                    c64.send_chunks([chunk_mem_write(0xD020, bytes([pulse_col]))])
+                    pulse_frame += 1
 
                 if args.dry_run:
                     break
-                target_dt = copper_dt if bmode == "copper" else 0.05
+                active_anim = (bmode == "copper") or (bmode == "status" and h_label == "ALERT")
+                target_dt = copper_dt if active_anim else 0.05
                 rem = target_dt - (time.monotonic() - t_tick)
                 if rem > 0:
                     time.sleep(rem)
