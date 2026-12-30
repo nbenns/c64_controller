@@ -12,7 +12,7 @@ use std::time::Duration;
 
 pub use ffi::{
     C64InputState, C64RasterEntry, C64SparseEntry, C64SpriteEntry, C64_ACK_MAGIC,
-    C64_CHUNK_ACK_REQ, C64_CHUNK_DIGI_PCM, C64_CHUNK_FLIP, C64_CHUNK_INPUT_SUB,
+    C64_CHUNK_ACK_REQ, C64_CHUNK_DIGI_PCM, C64_CHUNK_EXIT, C64_CHUNK_FLIP, C64_CHUNK_INPUT_SUB,
     C64_CHUNK_MEM_NIBBLE, C64_CHUNK_MEM_RLE, C64_CHUNK_MEM_SPARSE, C64_CHUNK_MEM_WRITE,
     C64_CHUNK_MEM_XOR_RLE, C64_CHUNK_PING, C64_CHUNK_RASTER_LIST, C64_CHUNK_REU_PLAY,
     C64_CHUNK_SID_FRAME, C64_CHUNK_SPRITE_LIST, C64_INPUT_MAGIC, C64_JOY_DOWN, C64_JOY_FIRE,
@@ -172,6 +172,11 @@ impl<'a> PacketWriter<'a> {
 
     pub fn input_sub(&mut self, ip: [u8; 4], port: u16, interval: u8) -> Result<&mut Self, &'static str> {
         check(unsafe { ffi::c64_writer_add_input_sub(&mut self.raw, ip.as_ptr(), port, interval) })?;
+        Ok(self)
+    }
+
+    pub fn exit_cmd(&mut self, mode: u8) -> Result<&mut Self, &'static str> {
+        check(unsafe { ffi::c64_writer_add_exit(&mut self.raw, mode) })?;
         Ok(self)
     }
 }

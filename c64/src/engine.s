@@ -80,6 +80,7 @@ start:
         sta ZP_INP_SEQ
         sta ZP_INP_HB
         sta ZP_INP_LAST_VB
+        sta ZP_EXIT_PEND
         lda #$FF
         sta ZP_TX_SOCK          ; no dedicated TX socket open yet
         lda #DIGI_RING_START
@@ -550,6 +551,10 @@ not_chunk_reu:
         bne not_chunk_input_sub
         jmp chunk_input_sub
 not_chunk_input_sub:
+        cmp #$0F
+        bne not_chunk_exit
+        jmp chunk_exit
+not_chunk_exit:
 read_finish:
         jsr uci_drain_and_ack
         jsr status_is_ok
@@ -577,6 +582,11 @@ read_no_inp_sub:
         sta ZP_ACK_PEND
         jsr send_ack
 read_no_ack:
+        lda ZP_EXIT_PEND
+        beq read_no_exit
+        jmp engine_clean_exit
+read_no_exit:
+        jsr check_exit_keys
         jsr input_poll_and_send
         jmp main_loop
 

@@ -239,3 +239,97 @@ inp_pack_loop:
 
 inp_row_masks:
         .byte $FE, $FD, $FB, $F7, $EF, $DF, $BF, $7F
+
+; ============================================================================
+; Chunk 0x0F (EXIT) & Graceful Ultimate II+ Shutdown (C= + RUN/STOP)
+; ============================================================================
+chunk_exit:
+        jsr pkt_read_byte       ; arg byte (reserved; 0 = clean reset to READY.)
+        lda #$01
+        sta ZP_EXIT_PEND
+        dec ZP_CHUNKS
+        jmp chunk_loop
+
+; Poll C= + RUN/STOP on row 7 ($DC00=$7F, $DC01 bits 5 & 7 both low).
+check_exit_keys:
+        sei
+        lda #$FF
+        sta $DC02
+        lda #$00
+        sta $DC03
+        lda #$7F                ; row 7 (C= = bit 5, RUN/STOP = bit 7)
+        sta $DC00
+        lda $DC01
+        and #$A0                ; both bits 7 and 5 must be 0
+        pha
+        lda #$FF
+        sta $DC00
+        cli
+        pla
+        bne exit_keys_no
+        jmp engine_clean_exit
+exit_keys_no:
+        rts
+
+; Stop IRQs/NMI/SID/sprites, close BOTH UDP sockets via $03 $09, restore C64 ROMs & reset.
+engine_clean_exit:
+        sei
+        lda #$00
+        sta $D01A               ; disable VIC raster IRQ
+        sta $D015               ; disable all sprites
+        sta $DD0E               ; stop CIA2 Timer A (DIGI_PCM)
+        sta ZP_REU_ON
+        sta ZP_DIGI_ON
+        sta ZP_INP_INT
+        lda #$FF
+        sta $D019               ; ACK pending VIC IRQ flags
+        lda #$7F
+        sta $DC0D               ; mask CIA1 IRQ
+        sta $DD0D               ; mask CIA2 NMI
+        lda $DC0D
+        lda $DD0D
+        ldx #$18
+exit_sid_clr:
+        lda #$00
+        sta $D400,x
+        dex
+        bpl exit_sid_clr
+
+        ; Close dedicated TX socket (if open)
+        lda ZP_TX_SOCK
+        cmp #$FF
+        beq exit_no_tx_sock
+        lda #$03
+        sta ZP_CMD_LEN
+        sta CMD_BUF + 0
+        lda #$09                ; CLOSE_SOCKET
+        sta CMD_BUF + 1
+        lda ZP_TX_SOCK
+        sta CMD_BUF + 2
+        jsr uci_transaction
+        lda #$FF
+        sta ZP_TX_SOCK
+exit_no_tx_sock:
+        ; Close main RX UDP socket
+        lda #$03
+        sta ZP_CMD_LEN
+        sta CMD_BUF + 0
+        lda #$09                ; CLOSE_SOCKET
+        sta CMD_BUF + 1
+        lda ZP_SOCK
+        sta CMD_BUF + 2
+        jsr uci_transaction
+
+        ; Restore Bank 0 default VIC/CIA state and bank BASIC/KERNAL ROMs back in
+        lda $DD00
+        ora #$03
+        sta $DD00
+        lda #$14
+        sta $D018
+        lda #$08
+        sta $D016
+        lda #$1B
+        sta $D011
+        lda #$37
+        sta $01                 ; restore BASIC + KERNAL + I/O
+        jmp $FCE2               ; clean C64 warm reset to READY.

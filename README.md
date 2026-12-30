@@ -4,8 +4,9 @@ A raster-synchronized remote demo engine where a modern host (**Python** or **Ru
 
 ---
 
-## Features (Wire Protocol `0x01`–`0x0E`)
+## Features (Wire Protocol `0x01`–`0x0F`)
 - **Pure `ca65`/`ld65` C64 receiver (`c64/engine.prg`, `5,704 B`):** Zero-copy `$DF1E` `READ_SOCKET` streaming up to 1,400 B (multi-block `Data More` safe), burst-drain polling, direct hardware vectors (`$01 = $35`), and automatic `OPEN_UDP_LOCAL` (fw 3.16+) / `OPEN_UDP` + `C64U-HELLO` fallback.
+- **Graceful Shutdown (`EXIT` `0x0F` / `C=` + `RUN/STOP`):** Stops IRQs/NMI/SID/sprites, closes both `ZP_TX_SOCK` and `ZP_SOCK` (`$03 $09`), restores `$01 = $37` ROMs, and warm-resets cleanly to `READY.` (`$FCE2`) so Ultimate II+ never keeps stale open UDP sockets.
 - **Bidirectional Input (`INPUT_SUB` `0x0E` / `INPUT_STATE` `0xB6`):** Opens a dedicated `OPEN_UDP` TX socket (`ZP_TX_SOCK`) so upstream joystick (`$DC00`/`$DC01`), full 8×8 keyboard matrix scans, and **`ACK_REQ` (`0x0C`)** replies work cleanly on both fw `3.16+` and `3.11`.
 - **Audio:** Lock-free 256-byte SID ring buffer (`SID_FRAME`, 50/60 Hz) **and** 4-bit packed PCM digi playback (`DIGI_PCM`, 1 KB ring buffer at `$C900`–`$CCFF`, CIA2 Timer A NMI with 8580/6581 digi-boost, runtime-tunable 1,500–6,000 Hz via `$DD04`/`$DD05`).
 - **Display & Effects:** Atomic vblank `FLIP`, double-buffered `RASTER_LIST` (hblank-aligned `line - 1`, back-to-back `$D020`/`$D021` writes), double-buffered multiplexed **`SPRITE_LIST`** (up to 48 sprites, plain-sprite fast path, missed-`$D012` catch-up guard), PackBits **`MEM_RLE`**, **`MEM_SPARSE`**, **`MEM_NIBBLE`**, **`MEM_XOR_RLE`** (O(1) zero-skip), **`ACK_REQ`** flow control, and **`REU_PLAY`** double-buffered 30/60 fps movie playback with synced digi audio.
@@ -312,6 +313,7 @@ python3 host/python/streamer.py --host <C64_IP> --ntsc --stream-sprites --sprite
 python3 host/python/streamer.py --host <C64_IP> --ntsc --stream-canvas --canvas-mode hires
 python3 host/python/streamer.py --host <C64_IP> --ntsc --stream-canvas --canvas-mode koala
 python3 host/python/streamer.py --host <C64_IP> --ntsc --stream-input         # live joy/key + ACK test
+python3 host/python/streamer.py --host <C64_IP> --exit                        # close sockets & reset to READY.
 ```
 
 #### `host/python/demo.py` — Combined Demoscene Showcase

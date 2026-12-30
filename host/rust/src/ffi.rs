@@ -19,6 +19,7 @@ pub const C64_CHUNK_MEM_XOR_RLE: u8 = 0x0B;
 pub const C64_CHUNK_ACK_REQ: u8 = 0x0C;
 pub const C64_CHUNK_REU_PLAY: u8 = 0x0D;
 pub const C64_CHUNK_INPUT_SUB: u8 = 0x0E;
+pub const C64_CHUNK_EXIT: u8 = 0x0F;
 
 pub const C64_JOY_UP: u8 = 0x01;
 pub const C64_JOY_DOWN: u8 = 0x02;
@@ -101,6 +102,7 @@ extern "C" {
     pub fn c64_writer_add_ack_req(w: *mut C64PacketWriter, token: u8) -> i32;
     pub fn c64_writer_add_reu_play(w: *mut C64PacketWriter, cmd: u8) -> i32;
     pub fn c64_writer_add_input_sub(w: *mut C64PacketWriter, ip: *const u8, port: u16, interval: u8) -> i32;
+    pub fn c64_writer_add_exit(w: *mut C64PacketWriter, mode: u8) -> i32;
 
     pub fn c64_rle_encode(src: *const u8, src_len: usize, dst: *mut u8, dst_max: usize) -> i32;
     pub fn c64_pack_u8_to_digi4(

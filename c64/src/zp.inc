@@ -1,5 +1,5 @@
 ; ----------------------------------------------------------------------------
-; Zero Page Allocations ($02-$64, $F0-$F9; $FB-$FE kept free)
+; Zero Page Allocations ($02-$65, $F0-$F9; $FB-$FE kept free)
 ; ----------------------------------------------------------------------------
 ZP_CMD_LEN      = $02
 ZP_STAT_LO      = $04
@@ -72,6 +72,7 @@ ZP_INP_TMP      = $49   ; temp index during dotted-quad formatting
 ZP_INP_CFG      = $4A   ; 7 B staged INPUT_SUB ($4A-$50): ip0..3, port_lo/hi, interval
 ZP_INP_CUR      = $51   ; 10 B current scan ($51-$5A): joy2, joy1, keys[0..7]
 ZP_INP_PREV     = $5B   ; 10 B last sent scan ($5B-$64)
+ZP_EXIT_PEND    = $65   ; 1 when EXIT (0x0F) staged awaiting idle socket close
 
 ZP_SRC_LO       = $F0
 ZP_SRC_HI       = $F1

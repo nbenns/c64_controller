@@ -18,6 +18,20 @@ fn main() {
     let frame_hz: u32 = if ntsc { 60 } else { 50 };
     let frame_dt = Duration::from_secs_f64(1.0 / frame_hz as f64);
 
+    if has_flag(&args, "--exit") {
+        let mut session = C64Session::connect(&host, port, src_port, dry_run, false).unwrap();
+        let mut buf = [0u8; 16];
+        let mut w = PacketWriter::new(&mut buf, session.next_seq()).unwrap();
+        w.exit_cmd(0).unwrap();
+        if dry_run {
+            println!("[dry-run] EXIT {:02x?}", w.as_bytes());
+        } else {
+            session.send_raw(w.as_bytes()).unwrap();
+            println!("[c64-streamer] Sent EXIT (0x0F) -> {host}:{port}");
+        }
+        return;
+    }
+
     if has_flag(&args, "--stream-input") {
         let dur: f64 = parse_flag_value(&args, "--duration").and_then(|v| v.parse().ok()).unwrap_or(20.0);
         let mut session = C64Session::connect(&host, port, src_port, dry_run, false).unwrap();

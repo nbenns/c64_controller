@@ -30,6 +30,7 @@ Each chunk begins with a 1-byte `chunk_id` followed by its payload:
 | `0x0C` | `ACK_REQ` | `token: u8` | After `READ_SOCKET` completes, echo 2-byte UDP reply `[0xA6, token]` via `WRITE_SOCKET` for zero-drop flow control |
 | `0x0D` | `REU_PLAY` | `cmd: u8` | Control REU movie playback from `"C64M"` image at REU `$000000`: `0=stop`, `1=play once`, `2=loop` |
 | `0x0E` | `INPUT_SUB` | `ip: u8[4]`, `port: u16`, `interval: u8` | Subscribe to upstream `INPUT_STATE` (`0xB6`) joystick + keyboard packets via dedicated `OPEN_UDP` TX socket (`ZP_TX_SOCK`); `interval = 0` disables and closes TX socket. Also routes `ACK_REQ` (`0x0C`) replies through `ZP_TX_SOCK` when open (fixing fw 3.16+ replies). |
+| `0x0F` | `EXIT` | `mode: u8` | Gracefully stop IRQs/NMI/SID/sprites, close `ZP_TX_SOCK` & `ZP_SOCK` (`$03 $09`), restore `$01 = $37` ROMs, and warm-reset to `READY.` (`$FCE2`). Also triggered locally via **`C=` + `RUN/STOP`**. |
 
 ## Upstream UDP Datagrams (C64 → Host)
 

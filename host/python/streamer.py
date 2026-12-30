@@ -17,7 +17,7 @@ from host.python.protocol import (  # noqa: F401
     CHUNK_MEM_RLE, CHUNK_MEM_SPARSE, CHUNK_MEM_WRITE, CHUNK_MEM_XOR_RLE,
     CHUNK_PING, CHUNK_RASTER_LIST, CHUNK_REU_PLAY, CHUNK_SID_FRAME,
     CHUNK_SPRITE_LIST, DIGI_RATE_NTSC, DIGI_RATE_PAL, HELLO_MAGIC, MAGIC,
-    CHUNK_ACK_REQ, CHUNK_DIGI_PCM, CHUNK_FLIP, CHUNK_INPUT_SUB,
+    CHUNK_ACK_REQ, CHUNK_DIGI_PCM, CHUNK_EXIT, CHUNK_FLIP, CHUNK_INPUT_SUB,
     CHUNK_MEM_NIBBLE, CHUNK_MEM_RLE, CHUNK_MEM_SPARSE, CHUNK_MEM_WRITE,
     CHUNK_MEM_XOR_RLE, CHUNK_PING, CHUNK_RASTER_LIST, CHUNK_REU_PLAY,
     CHUNK_SID_FRAME, CHUNK_SPRITE_LIST, HELLO_MAGIC, INPUT_MAGIC,
@@ -25,7 +25,7 @@ from host.python.protocol import (  # noqa: F401
     MAX_UCI_PACKET_BYTES, SID_CLOCK_NTSC, SID_CLOCK_PAL, SPR_FLAG_DBL_X,
     SPR_FLAG_DBL_Y, SPR_FLAG_MC, SPR_FLAG_PRIO, SPR_FLAG_X_MSB,
     SPRITE_MAX_COUNT, SPRITE_ORB_PTR, SPRITE_SHAPE_ADDR, SPRITE_TEST_COLORS,
-    VERSION, build_packet, c64_lib, chunk_ack_req, chunk_digi_pcm, chunk_flip,
+    VERSION, build_packet, c64_lib, chunk_ack_req, chunk_digi_pcm, chunk_exit, chunk_flip,
     chunk_input_sub, chunk_mem_auto, chunk_mem_nibble, chunk_mem_rle,
     chunk_mem_sparse, chunk_mem_write, chunk_mem_xor_rle, chunk_ping,
     chunk_raster_list, chunk_reu_play, chunk_sid_frame, chunk_sprite_list,
@@ -397,6 +397,9 @@ def run_unit_tests() -> None:
     assert build_packet(19, [chunk_input_sub("10.0.0.234", 6400, 1)]) == bytes.fromhex("c60113010e0a0000ea001901")
     assert build_packet(20, [chunk_input_sub("0.0.0.0", 0, 0)]) == bytes.fromhex("c60114010e00000000000000")
 
+    # Test EXIT (0x0F) serialization
+    assert build_packet(21, [chunk_exit(0)]) == bytes.fromhex("c60115010f00")
+
     # Test multi-bar copper bar generator (normal & --border-only)
     for border_only in (False, True):
         for n_bars in (1, 3, 5, 8):
@@ -451,6 +454,8 @@ def main() -> None:
     parser.add_argument("--stream-canvas", action="store_true", help="Animate drawing primitives on C64 bitmap canvas")
     parser.add_argument("--stream-input", action="store_true",
                         help="Listen for live C64 joystick/keyboard INPUT_STATE (0xB6) and verify TX ACK_REQ")
+    parser.add_argument("--exit", action="store_true",
+                        help="Send EXIT (0x0F) to close UCI UDP sockets and cleanly reset C64 to READY.")
     parser.add_argument("--duration", type=float, default=20.0,
                         help="Duration in seconds for --stream-input (0 = until Ctrl+C)")
     parser.add_argument("--canvas-mode", choices=["hires", "koala"], default="hires",
@@ -468,6 +473,18 @@ def main() -> None:
 
     if args.test:
         run_unit_tests()
+        return
+
+    if args.exit:
+        from host.python.client import C64Session
+
+        with C64Session(args.host, port=args.port, source_port=args.source_port,
+                        ntsc=args.ntsc, dry_run=args.dry_run, auto_restore=False) as c64:
+            c64.exit_engine(0)
+            if args.dry_run:
+                print(f"[dry-run] EXIT pkt={c64.sent_packets[-1].hex()}")
+            else:
+                print(f"[streamer] Sent EXIT (0x0F) -> {args.host}:{args.port} (closing sockets & resetting to READY.)")
         return
 
     if args.stream_input:

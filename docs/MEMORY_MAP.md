@@ -2,7 +2,7 @@
 
 | Address Range | Size | Purpose |
 |---|---|---|
-| `$0002`–`$0064` | 99 B | Engine zero page (UCI, packet cursor, RLE, burst, SID, FLIP, raster, sprite mux, digi NMI, ACK, REU movie, `INPUT_SUB`/`INPUT_STATE`) |
+| `$0002`–`$0065` | 100 B | Engine zero page (UCI, packet cursor, RLE, burst, SID, FLIP, raster, sprite mux, digi NMI, ACK, REU movie, `INPUT_SUB`/`INPUT_STATE`, `EXIT`) |
 | `$00F0`–`$00F9` | 7 B | Temp pointers for `MEM_WRITE`, ASCII copy (`$F0`–`$F4`), sprite ptr table (`$F8`–`$F9`); `$FB`–`$FE` free |
 | `$0400`–`$07E7` | 1 KB | Default Screen RAM (status UI) |
 | `$0801`–`$1E47` | ~5.7 KB | Unified `c64/engine.prg` (must stay `< $3000`; enforced by `scripts/verify_vice.py`) |

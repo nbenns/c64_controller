@@ -22,6 +22,7 @@ from host.python.protocol import (
     build_packet,
     chunk_ack_req,
     chunk_digi_pcm,
+    chunk_exit,
     chunk_flip,
     chunk_input_sub,
     chunk_mem_rle,
@@ -169,6 +170,11 @@ class C64Session:
     def disable_input(self) -> None:
         """Stop upstream INPUT_STATE (0xB6) streaming and close the C64 TX socket."""
         self.send_chunks([chunk_input_sub("0.0.0.0", port=0, interval=0)])
+
+    def exit_engine(self, mode: int = 0) -> None:
+        """Gracefully shut down engine.prg, close BOTH UCI UDP sockets, and reset C64 to READY."""
+        self.auto_restore = False
+        self.send_chunks([chunk_exit(mode)])
 
     def poll_input(self):
         """Return the latest received C64InputState (or None)."""

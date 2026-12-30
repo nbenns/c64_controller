@@ -104,6 +104,9 @@ static int packet_end_offset(const uint8_t *buf, size_t max_len, size_t *out_off
         } else if (cid == C64_CHUNK_INPUT_SUB) {
             if (offset + 8 > max_len) return -1;
             offset += 8;
+        } else if (cid == C64_CHUNK_EXIT) {
+            if (offset + 2 > max_len) return -1;
+            offset += 2;
         } else {
             return -1; /* Unknown chunk */
         }
@@ -408,6 +411,24 @@ int c64_packet_add_input_sub(uint8_t *buf, size_t max_len, const uint8_t ip[4], 
     c64_packet_writer_t w;
     if (writer_from_buf(&w, buf, max_len) != 0) return -1;
     return c64_writer_add_input_sub(&w, ip, port, interval);
+}
+
+int c64_writer_add_exit(c64_packet_writer_t *w, uint8_t mode) {
+    size_t off;
+    if (!w || !w->buf) return -1;
+    off = w->len;
+    if (off + 2 > w->max_len) return -1;
+    w->buf[off + 0] = C64_CHUNK_EXIT;
+    w->buf[off + 1] = mode;
+    w->buf[3] = (uint8_t)(w->buf[3] + 1);
+    w->len = off + 2;
+    return (int)w->len;
+}
+
+int c64_packet_add_exit(uint8_t *buf, size_t max_len, uint8_t mode) {
+    c64_packet_writer_t w;
+    if (writer_from_buf(&w, buf, max_len) != 0) return -1;
+    return c64_writer_add_exit(&w, mode);
 }
 
 c64_streamer_t* c64_streamer_create_ex(const char *host, uint16_t port, uint16_t local_port) {

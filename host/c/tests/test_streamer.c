@@ -215,6 +215,13 @@ int main(void) {
     assert(sub_len == 12);
     assert(sub_buf[4] == C64_CHUNK_INPUT_SUB && sub_buf[5] == 10 && sub_buf[8] == 234);
     assert(sub_buf[9] == 0x00 && sub_buf[10] == 0x19 && sub_buf[11] == 1);
+
+    /* Verify EXIT (0x0F) serialization */
+    uint8_t ex_buf[16];
+    int ex_len = c64_packet_init(ex_buf, sizeof(ex_buf), 0x14);
+    assert(ex_len == 4);
+    ex_len = c64_packet_add_exit(ex_buf, sizeof(ex_buf), 0);
+    assert(ex_len == 6 && ex_buf[4] == C64_CHUNK_EXIT && ex_buf[5] == 0);
     close(tx);
     c64_streamer_destroy(st);
 

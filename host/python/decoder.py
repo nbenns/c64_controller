@@ -5,6 +5,7 @@ import struct
 from host.python.streamer import (
     CHUNK_ACK_REQ,
     CHUNK_DIGI_PCM,
+    CHUNK_EXIT,
     CHUNK_FLIP,
     CHUNK_INPUT_SUB,
     CHUNK_MEM_NIBBLE,
@@ -73,7 +74,7 @@ def decode_packet_chunks(pkt: bytes) -> tuple[int, list[bytes]]:
             size = 2 + pkt[pos + 1] * 3
         elif cid == CHUNK_FLIP:
             size = 5
-        elif cid in (CHUNK_PING, CHUNK_ACK_REQ, CHUNK_REU_PLAY):
+        elif cid in (CHUNK_PING, CHUNK_ACK_REQ, CHUNK_REU_PLAY, CHUNK_EXIT):
             size = 2
         elif cid == CHUNK_SPRITE_LIST:
             size = 2 + pkt[pos + 1] * 5

@@ -27,6 +27,7 @@ extern "C" {
 #define C64_CHUNK_ACK_REQ     0x0C
 #define C64_CHUNK_REU_PLAY    0x0D
 #define C64_CHUNK_INPUT_SUB   0x0E
+#define C64_CHUNK_EXIT        0x0F
 
 /* Upstream INPUT_STATE (0xB6) joystick bits (active-high, inverted from CIA1) */
 #define C64_JOY_UP            0x01
@@ -97,6 +98,7 @@ int c64_writer_add_mem_xor_rle(c64_packet_writer_t *w, uint16_t addr, uint16_t e
 int c64_writer_add_ack_req(c64_packet_writer_t *w, uint8_t token);
 int c64_writer_add_reu_play(c64_packet_writer_t *w, uint8_t cmd);
 int c64_writer_add_input_sub(c64_packet_writer_t *w, const uint8_t ip[4], uint16_t port, uint8_t interval);
+int c64_writer_add_exit(c64_packet_writer_t *w, uint8_t mode);
 
 /* Buffer Builder API (Pure Data / FFI Friendly) */
 int c64_packet_init(uint8_t *buf, size_t max_len, uint8_t seq);
@@ -114,6 +116,7 @@ int c64_packet_add_mem_xor_rle(uint8_t *buf, size_t max_len, uint16_t addr, uint
 int c64_packet_add_ack_req(uint8_t *buf, size_t max_len, uint8_t token);
 int c64_packet_add_reu_play(uint8_t *buf, size_t max_len, uint8_t cmd);
 int c64_packet_add_input_sub(uint8_t *buf, size_t max_len, const uint8_t ip[4], uint16_t port, uint8_t interval);
+int c64_packet_add_exit(uint8_t *buf, size_t max_len, uint8_t mode);
 
 #define C64_ACK_MAGIC     0xA6
 #define C64_INPUT_MAGIC   0xB6

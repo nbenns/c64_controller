@@ -1215,6 +1215,22 @@ def main():
     assert not uci.tx_open, "INPUT_SUB(interval=0) did not close TX socket"
     print("[uci-test] INPUT_SUB (0x0E) + INPUT_STATE (0xB6) + TX ACK_REQ + CLOSE_SOCKET: PASSED")
 
+    # Verify EXIT (0x0F) closes BOTH TX (if open) & main RX sockets ($03 $09), restores $01=$37, and jumps to $FCE2
+    from host.python.protocol import chunk_exit
+    cpu.mem[0xFCE2] = 0x4C  # place a halt loop at reset vector target so test stops cleanly
+    cpu.mem[0xFCE3] = 0xE2
+    cpu.mem[0xFCE4] = 0xFC
+    io.uci.incoming.append(build_packet(69, [chunk_exit(0)]))
+    for _ in range(200000):
+        cpu.step()
+        if cpu.pc == 0xFCE2:
+            break
+    assert cpu.pc == 0xFCE2, f"EXIT (0x0F) did not jump to $FCE2 (pc=${cpu.pc:04X})"
+    assert not uci.socket_open, "EXIT (0x0F) did not close main RX UDP socket"
+    assert cpu.cpu_port[1] == 0x37, f"EXIT (0x0F) did not restore $01=$37 (got ${cpu.cpu_port[1]:02X})"
+    assert cpu.mem[0xD015] == 0 and cpu.mem[0xD01A] == 0
+    print("[uci-test] EXIT (0x0F) closes sockets, restores $01=$37 & warm-resets ($FCE2): PASSED")
+
     print(f"[uci-test] Executed {cpu.cycles} 6502 cycles against spec-faithful UCI model. ALL PASSED!")
 
     # Older firmware without OPEN_UDP_LOCAL should fall back to OPEN_UDP ($03 $08)

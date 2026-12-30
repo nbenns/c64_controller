@@ -116,6 +116,8 @@ def _configure_c64_lib(lib: ctypes.CDLL) -> None:
     lib.c64_writer_add_reu_play.restype = ctypes.c_int
     lib.c64_writer_add_input_sub.argtypes = [wp, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint8]
     lib.c64_writer_add_input_sub.restype = ctypes.c_int
+    lib.c64_writer_add_exit.argtypes = [wp, ctypes.c_uint8]
+    lib.c64_writer_add_exit.restype = ctypes.c_int
 
 
 LIB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "c", "libc64streamer.so")
@@ -154,6 +156,7 @@ CHUNK_MEM_XOR_RLE = 0x0B
 CHUNK_ACK_REQ = 0x0C
 CHUNK_REU_PLAY = 0x0D
 CHUNK_INPUT_SUB = 0x0E
+CHUNK_EXIT = 0x0F
 
 # Active-high joystick bits (inverted from CIA1 $DC00/$DC01)
 JOY_UP = 0x01
@@ -265,6 +268,8 @@ def build_packet(seq: int, chunks: list[bytes]) -> bytes:
         elif cid == CHUNK_INPUT_SUB and len(chunk) == 8:
             port = chunk[5] | (chunk[6] << 8)
             n = c64_lib.c64_writer_add_input_sub(wr, chunk[1:5], port, chunk[7])
+        elif cid == CHUNK_EXIT and len(chunk) == 2:
+            n = c64_lib.c64_writer_add_exit(wr, chunk[1])
         else:
             raise ValueError(f"Unsupported chunk id=0x{cid:02X} len={len(chunk)}")
         if n < 0:
@@ -411,6 +416,11 @@ def chunk_input_sub(host_ip: str = "0.0.0.0", port: int = 6400, interval: int = 
     if len(parts) != 4 or any(not (0 <= p <= 255) for p in parts):
         raise ValueError(f"Invalid IPv4 address: {host_ip!r}")
     return struct.pack("<BBBBBH B", CHUNK_INPUT_SUB, *parts, port & 0xFFFF, interval & 0xFF)
+
+
+def chunk_exit(mode: int = 0) -> bytes:
+    """Build CHUNK_EXIT payload (chunk_id=0x0F, mode:u8; 0 = close sockets & warm-reset to READY.)."""
+    return struct.pack("<BB", CHUNK_EXIT, mode & 0xFF)
 
 
 def chunk_flip(vic_bank: int, d018: int, d016: int = 0x08, d011: int = 0x1B) -> bytes:
