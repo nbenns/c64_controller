@@ -54,6 +54,8 @@ from host.python.protocol import (
     chunk_mem_write,
     chunk_sid_frame,
 )
+from host.python.bitmap import BG0_REG_ADDR
+from host.python.video_codec import COLOR_RAM_ADDR, build_shade_charset
 
 SCR_A = 0x3000
 SCR_B = 0x3400
@@ -61,7 +63,6 @@ D018_ROM = 0xC4       # screen $3000, built-in C64 ROM charset ($A0 = solid 8x8 
 D018_SHADE_A = 0xCE   # screen $3000, custom 256-char shade charset $3800
 D018_SHADE_B = 0xDE   # screen $3400, custom 256-char shade charset $3800
 CHARSET_ADDR = 0x3800
-COLOR_RAM_ADDR = 0xD800
 
 # 16-step heat (0=coldest -> 15=hottest) mapped directly to C64 Color RAM values.
 # Default "denthor" matches VGA Trainer #19: black -> blue -> red -> orange -> yellow -> white!
@@ -73,39 +74,6 @@ PALETTES: dict[str, tuple[int, ...]] = {
     "venom":   (0, 0, 11, 5, 5, 5, 13, 13, 13, 7, 7, 7, 1, 1, 1, 1),
 }
 PALETTE_ORDER = ("denthor", "fire", "plasma", "arcane", "venom")
-
-# 2x2 4-level ordered-dither sub-pixel blocks (used to build the 256-char 80x50 charset)
-SHADE_QUAD_PATTERNS = (
-    (0x0, 0x0, 0x0, 0x0),  # 0: empty
-    (0x8, 0x0, 0x2, 0x0),  # 1: 25% stipple
-    (0xA, 0x5, 0xA, 0x5),  # 2: 50% checker
-    (0xF, 0xF, 0xF, 0xF),  # 3: solid 100%
-)
-
-
-def build_shade_charset() -> bytes:
-    """Build 256-char 4x4x4x4 sub-pixel shade charset (2,048 B at $3800) for 80x50 mode."""
-    out = bytearray(2048)
-    for ch in range(256):
-        p0 = SHADE_QUAD_PATTERNS[(ch >> 6) & 3]
-        p1 = SHADE_QUAD_PATTERNS[(ch >> 4) & 3]
-        p2 = SHADE_QUAD_PATTERNS[(ch >> 2) & 3]
-        p3 = SHADE_QUAD_PATTERNS[ch & 3]
-        for r in range(4):
-            out[ch * 8 + r] = (p0[r] << 4) | p1[r]
-            out[ch * 8 + 4 + r] = (p2[r] << 4) | p3[r]
-    return bytes(out)
-
-
-def build_highres_color_ram(palette_name: str) -> bytes:
-    """Vertical glow tint for 80x50 shade mode (uses exact Denthor color progression)."""
-    lut = PALETTES[palette_name]
-    out = bytearray(1000)
-    for r in range(25):
-        # Row 0 = cool tip (blue/dark), row 24 = incandescent white core
-        idx = max(2, min(15, 2 + int(r * 13 / 24)))
-        out[r * 40 : (r + 1) * 40] = bytes([lut[idx]]) * 40
-    return bytes(out)
 
 
 class FireSim:
@@ -281,12 +249,12 @@ def main() -> None:
             c64.send_chunks([chunk_mem_auto(CHARSET_ADDR + 1024, cs[1024:])], wait_ack=not args.dry_run, timeout=0.5)
             c64.send_chunks([chunk_mem_rle(SCR_A, b"\x00" * 1000)], wait_ack=not args.dry_run, timeout=0.5)
             c64.send_chunks([chunk_mem_rle(SCR_B, b"\x00" * 1000)], wait_ack=not args.dry_run, timeout=0.5)
-            c64.send_chunks([chunk_mem_rle(COLOR_RAM_ADDR, build_highres_color_ram(PALETTE_ORDER[pal_idx]))], wait_ack=not args.dry_run, timeout=0.5)
-            c64.send_chunks([chunk_mem_write(0xD021, b"\x00"), chunk_mem_write(0xD020, b"\x00"), chunk_flip(0, D018_SHADE_A, d016=0x08, d011=0x1B)], wait_ack=not args.dry_run, timeout=0.3)
+            c64.send_chunks([chunk_mem_rle(COLOR_RAM_ADDR, b"\x00" * 1000)], wait_ack=not args.dry_run, timeout=0.5)
+            c64.send_chunks([chunk_mem_write(BG0_REG_ADDR, b"\x00"), chunk_mem_write(0xD020, b"\x00"), chunk_flip(0, D018_SHADE_A, d016=0x08, d011=0x1B)], wait_ack=not args.dry_run, timeout=0.3)
         else:
             c64.send_chunks([chunk_mem_rle(SCR_A, b"\xA0" * 1000)], wait_ack=not args.dry_run, timeout=0.5)
             c64.send_chunks([chunk_mem_rle(COLOR_RAM_ADDR, b"\x00" * 1000)], wait_ack=not args.dry_run, timeout=0.5)
-            c64.send_chunks([chunk_mem_write(0xD021, b"\x00"), chunk_mem_write(0xD020, b"\x00"), chunk_flip(0, D018_ROM, d016=0x08, d011=0x1B)], wait_ack=not args.dry_run, timeout=0.3)
+            c64.send_chunks([chunk_mem_write(BG0_REG_ADDR, b"\x00"), chunk_mem_write(0xD020, b"\x00"), chunk_flip(0, D018_ROM, d016=0x08, d011=0x1B)], wait_ack=not args.dry_run, timeout=0.3)
 
         print(f"[fire] Denthor #19 ({'80x50 HIGH' if high else '40x25 LOW'}) live on {args.host}:{args.port} (palette={PALETTE_ORDER[pal_idx]})")
         prev_fire = False

@@ -2,11 +2,11 @@
 
 use std::time::{Duration, Instant};
 
-use c64_host::generators::{build_shade_charset, SHADE_QUAD_PATTERNS};
+use c64_host::generators::build_shade_charset;
 use c64_host::hires::Rng;
 use c64_host::{
-    has_flag, parse_flag_value, C64Session, PacketWriter, C64_JOY_DOWN, C64_JOY_FIRE, C64_JOY_LEFT,
-    C64_JOY_RIGHT, C64_JOY_UP, SID_CLOCK_NTSC, SID_CLOCK_PAL,
+    has_flag, parse_flag_value, C64Session, PacketWriter, BG0_REG_ADDR, C64_JOY_DOWN, C64_JOY_FIRE,
+    C64_JOY_LEFT, C64_JOY_RIGHT, C64_JOY_UP, COLOR_RAM_ADDR, SID_CLOCK_NTSC, SID_CLOCK_PAL,
 };
 
 const SCR_A: u16 = 0x3000;
@@ -15,7 +15,6 @@ const D018_ROM: u8 = 0xC4;
 const D018_SHADE_A: u8 = 0xCE;
 const D018_SHADE_B: u8 = 0xDE;
 const CHARSET_ADDR: u16 = 0x3800;
-const COLOR_RAM_ADDR: u16 = 0xD800;
 
 const PALETTES: [(&str, [u8; 16]); 5] = [
     ("denthor", [0, 0, 6, 6, 2, 2, 2, 8, 8, 8, 7, 7, 7, 1, 1, 1]),
@@ -24,15 +23,6 @@ const PALETTES: [(&str, [u8; 16]); 5] = [
     ("arcane",  [0, 0, 6, 4, 4, 4, 10, 10, 10, 7, 7, 7, 1, 1, 1, 1]),
     ("venom",   [0, 0, 11, 5, 5, 5, 13, 13, 13, 7, 7, 7, 1, 1, 1, 1]),
 ];
-
-fn highres_colors(lut: &[u8; 16]) -> [u8; 1000] {
-    let mut out = [0u8; 1000];
-    for r in 0..25 {
-        let idx = (2 + (r * 13) / 24).clamp(2, 15);
-        out[r * 40..(r + 1) * 40].fill(lut[idx]);
-    }
-    out
-}
 
 fn step_fire(grid: &mut [u8], w: usize, h: usize, cooling: u16, rng: &mut Rng, intensity: i32, wind: i32) {
     let sim_h = h + 2;
@@ -94,7 +84,6 @@ fn crackle_sid(rng: &mut Rng, ntsc: bool, intensity: i32) -> [u8; 25] {
 }
 
 fn main() {
-    let _ = SHADE_QUAD_PATTERNS;
     let args: Vec<String> = std::env::args().collect();
     let host = parse_flag_value(&args, "--host").unwrap_or_else(|| "192.168.1.64".into());
     let port: u16 = parse_flag_value(&args, "--port").and_then(|v| v.parse().ok()).unwrap_or(6400);
@@ -129,8 +118,8 @@ fn main() {
         let mut wr = PacketWriter::new(&mut buf, seq).unwrap();
         let _ = wr.mem_rle(SCR_A, &[0u8; 1000])
             .and_then(|wr| wr.mem_rle(SCR_B, &[0u8; 1000]))
-            .and_then(|wr| wr.mem_rle(COLOR_RAM_ADDR, &highres_colors(&PALETTES[pi].1)))
-            .and_then(|wr| wr.mem_write(0xD021, &[0]))
+            .and_then(|wr| wr.mem_rle(COLOR_RAM_ADDR, &[0u8; 1000]))
+            .and_then(|wr| wr.mem_write(BG0_REG_ADDR, &[0]))
             .and_then(|wr| wr.mem_write(0xD020, &[0]))
             .and_then(|wr| wr.flip(0, D018_SHADE_A, 0x08, 0x1B));
         let pkt = wr.as_bytes().to_vec();
@@ -140,7 +129,7 @@ fn main() {
         let mut wr = PacketWriter::new(&mut buf, seq).unwrap();
         let _ = wr.mem_rle(SCR_A, &[0xA0u8; 1000])
             .and_then(|wr| wr.mem_rle(COLOR_RAM_ADDR, &[0u8; 1000]))
-            .and_then(|wr| wr.mem_write(0xD021, &[0]))
+            .and_then(|wr| wr.mem_write(BG0_REG_ADDR, &[0]))
             .and_then(|wr| wr.mem_write(0xD020, &[0]))
             .and_then(|wr| wr.flip(0, D018_ROM, 0x08, 0x1B));
         let pkt = wr.as_bytes().to_vec();
