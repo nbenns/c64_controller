@@ -691,7 +691,8 @@ def main():
     assert "WAITING FOR HOST STREAM" in io.screen_text(0x0568, 40), "row 9 wait hint missing"
     assert "ENGINE CAPABILITIES:" in io.screen_text(0x05B8, 40), "row 11 heading missing"
     assert "REU MOVIES" in io.screen_text(0x0658, 40), "row 15 capability line truncated/missing"
-    assert "BORDER: GRN=OK" in io.screen_text(0x0720, 40), "row 20 border legend missing"
+    assert "BORDER: GRN=OK" in io.screen_text(0x06F8, 40), "row 19 border legend missing"
+    assert "RUN/STOP" in io.screen_text(0x0748, 40), "row 21 RUN/STOP hint missing"
     assert "C= + RUN/STOP" in io.screen_text(0x0770, 40), "row 22 exit shortcut missing"
     assert "PROTO V1" in io.screen_text(0x07C0, 40), "row 24 footer missing"
     assert cpu.cpu_port[1] == 0x35, f"expected $01=$35 (KERNAL/BASIC banked out), got ${cpu.cpu_port[1]:02X}"
@@ -1221,6 +1222,42 @@ def main():
             break
     assert not uci.tx_open, "INPUT_SUB(interval=0) did not close TX socket"
     print("[uci-test] INPUT_SUB (0x0E) + INPUT_STATE (0xB6) + TX ACK_REQ + CLOSE_SOCKET: PASSED")
+
+    # Verify RUN/STOP alone forces back to main status screen WITHOUT closing the UDP socket
+    cpu.mem[0xDD00] = (cpu.mem[0xDD00] & 0xFC) | 0x01  # pretend stuck in VIC Bank 2 bitmap
+    cpu.mem[0xD018] = 0x38
+    cpu.mem[0xD016] = 0x18
+    cpu.mem[0xD011] = 0x3B
+    cpu.mem[0xD015] = 0xFF
+    cpu.mem[0xD020] = 0x02  # red border from demo
+    cpu.mem[0xDD0E] = 0x01  # pretend DIGI Timer A active
+    cpu.mem[sym["ZP_DIGI_ON"]] = 1
+    cpu.mem[sym["ZP_REU_ON"]] = 2
+    cpu.mem[sym["ZP_SPLIT_COUNT"]] = 4
+    io.mock_keys[7] = 0x80  # RUN/STOP alone (bit 7 = 1, C= bit 5 = 0)
+    for _ in range(200000):
+        cpu.step()
+        if (cpu.mem[sym["ZP_STOP_HELD"]] == 1 and cpu.mem[0xD01A] == 0x01
+                and cpu.mem[0xD018] == 0x14 and io.border == 5
+                and "RUN/STOP" in io.screen_text(0x0748, 40)):
+            break
+    assert cpu.mem[sym["ZP_STOP_HELD"]] == 1, "RUN/STOP edge latch not set"
+    assert (cpu.mem[0xDD00] & 0x03) == 0x03, "RUN/STOP did not restore VIC Bank 0"
+    assert cpu.mem[0xD018] == 0x14 and cpu.mem[0xD016] == 0x08 and cpu.mem[0xD011] == 0x1B
+    assert cpu.mem[0xD015] == 0 and cpu.mem[0xDD0E] == 0 and cpu.mem[0xD020] == 5
+    assert cpu.mem[sym["ZP_DIGI_ON"]] == 0 and cpu.mem[sym["ZP_REU_ON"]] == 0 and cpu.mem[sym["ZP_SPLIT_COUNT"]] == 0
+    assert uci.socket_open, "RUN/STOP must keep main UDP socket open"
+    assert "LOCAL" in io.screen_text(0x045C, 6) and "PORT=1900" in io.screen_text(0x0464, 9)
+    assert "WAITING FOR HOST STREAM" in io.screen_text(0x0568, 40)
+    assert "RUN/STOP" in io.screen_text(0x0748, 40)
+    # Releasing RUN/STOP clears debounce latch
+    io.mock_keys[7] = 0x00
+    for _ in range(200000):
+        cpu.step()
+        if cpu.mem[sym["ZP_STOP_HELD"]] == 0:
+            break
+    assert cpu.mem[sym["ZP_STOP_HELD"]] == 0, "RUN/STOP release did not clear latch"
+    print("[uci-test] RUN/STOP forces return to main screen (keeps UDP socket open): PASSED")
 
     # Verify EXIT (0x0F) closes BOTH TX (if open) & main RX sockets ($03 $09), restores $01=$37, and jumps to $FCE2
     from host.python.protocol import chunk_exit

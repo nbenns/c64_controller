@@ -50,9 +50,10 @@ hdr_color_loop:
         sta $DA08,x
         sta $DA30,x
         sta $DA58,x
-        lda #$07                ; row 20: yellow border legend
-        sta $DB20,x
-        lda #$01                ; row 22: bright white exit shortcut
+        lda #$07                ; row 19: yellow border legend
+        sta $DAF8,x
+        lda #$01                ; rows 21..22: bright white key shortcuts
+        sta $DB48,x
         sta $DB70,x
         lda #$0C                ; row 24: subtle gray footer
         sta $DBC0,x
@@ -121,11 +122,20 @@ div_loop:
         lda #$06
         sta ZP_DST_HI
         jsr ui_print_row
-        lda #<ui_row20
+        lda #<ui_row19
         sta ZP_SRC_LO
-        lda #>ui_row20
+        lda #>ui_row19
         sta ZP_SRC_HI
-        lda #$20                ; row 20 ($0720)
+        lda #$F8                ; row 19 ($06F8)
+        sta ZP_DST_LO
+        lda #$06
+        sta ZP_DST_HI
+        jsr ui_print_row
+        lda #<ui_row21
+        sta ZP_SRC_LO
+        lda #>ui_row21
+        sta ZP_SRC_HI
+        lda #$48                ; row 21 ($0748)
         sta ZP_DST_LO
         lda #$07
         sta ZP_DST_HI
@@ -154,6 +164,53 @@ ui_print_row:
         lda #40
         sta ZP_MAX
         jmp copy_ascii
+
+; Snapshot row 1 NET IDENT ($0433, 20 B) + row 2 UDP MODE/PORT ($045C, 17 B)
+ui_save_header:
+        ldx #19
+ui_save_id_loop:
+        lda $0433,x
+        sta UI_SAVE_BUF,x
+        dex
+        bpl ui_save_id_loop
+        ldx #16
+ui_save_udp_loop:
+        lda $045C,x
+        sta UI_SAVE_BUF + 20,x
+        dex
+        bpl ui_save_udp_loop
+        rts
+
+; Restore snapshot + socket handle hex + PKT RX BCD counter after RUN/STOP
+ui_restore_header:
+        ldx #19
+ui_rest_id_loop:
+        lda UI_SAVE_BUF,x
+        sta $0433,x
+        dex
+        bpl ui_rest_id_loop
+        ldx #16
+ui_rest_udp_loop:
+        lda UI_SAVE_BUF + 20,x
+        sta $045C,x
+        dex
+        bpl ui_rest_udp_loop
+        lda ZP_SOCK
+        jsr show_hex_a
+        lda ZP_PKT_BCD
+        lsr
+        lsr
+        lsr
+        lsr
+        clc
+        adc #$30
+        sta $0480
+        lda ZP_PKT_BCD
+        and #$0F
+        clc
+        adc #$30
+        sta $0481
+        rts
 
 copy_screen_template:
         ldx #$00

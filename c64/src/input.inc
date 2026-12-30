@@ -250,7 +250,9 @@ chunk_exit:
         dec ZP_CHUNKS
         jmp chunk_loop
 
-; Poll C= + RUN/STOP on row 7 ($DC00=$7F, $DC01 bits 5 & 7 both low).
+; Poll keyboard row 7 ($DC00=$7F):
+;   C= + RUN/STOP (bits 5 & 7 low) -> close sockets & warm-reset to READY.
+;   RUN/STOP alone (bit 7 low)     -> force return to main status screen (edge-triggered)
 check_exit_keys:
         sei
         lda #$FF
@@ -260,15 +262,113 @@ check_exit_keys:
         lda #$7F                ; row 7 (C= = bit 5, RUN/STOP = bit 7)
         sta $DC00
         lda $DC01
-        and #$A0                ; both bits 7 and 5 must be 0
         pha
         lda #$FF
         sta $DC00
         cli
         pla
-        bne exit_keys_no
+        tax
+        and #$80                ; RUN/STOP pressed? (active low)
+        beq exit_stop_down
+        lda #$00
+        sta ZP_STOP_HELD        ; key released -> re-arm edge trigger
+        rts
+exit_stop_down:
+        txa
+        and #$20                ; C= also pressed? (active low)
+        bne exit_stop_only
         jmp engine_clean_exit
+exit_stop_only:
+        lda ZP_STOP_HELD
+        bne exit_keys_no
+        lda #$01
+        sta ZP_STOP_HELD
+        jsr engine_restore_main
 exit_keys_no:
+        rts
+
+; Force VIC/SID/CIA/buffers back to the main status screen while keeping UDP sockets open.
+engine_restore_main:
+        sei
+        lda #$00
+        sta $D01A               ; disable VIC raster IRQ during restore
+        sta $D015               ; disable all sprites
+        sta $D010               ; clear sprite X MSB / flags
+        sta $D017
+        sta $D01B
+        sta $D01C
+        sta $D01D
+        sta $DD0E               ; stop CIA2 Timer A (DIGI_PCM)
+        sta ZP_REU_ON
+        sta ZP_DIGI_ON
+        sta ZP_DIGI_NIB
+        sta ZP_DIGI_HEAD_LO
+        sta ZP_DIGI_TAIL_LO
+        sta ZP_SID_HEAD
+        sta ZP_SID_TAIL
+        sta ZP_FRAME_READY
+        sta ZP_RASTER_READY
+        sta ZP_SPLIT_COUNT
+        sta ZP_SPR_READY
+        sta ZP_SPR_COUNT
+        sta ZP_SPR_EXT_ACT
+        sta RASTER_BACK
+        sta RASTER_FRONT
+        sta SPR_BACK
+        sta SPR_FRONT
+        lda #DIGI_RING_START
+        sta ZP_DIGI_HEAD_HI
+        sta ZP_DIGI_TAIL_HI
+        lda #$FF
+        sta ZP_SPLIT_LINE
+        sta ZP_MUX_LINE
+        sta $D019               ; ACK pending VIC IRQ flags
+        lda #$7F
+        sta $DD0D               ; mask CIA2 NMI
+        lda $DD0D
+        lda #<irq_rti           ; disarm nmi_digi vector
+        sta $FFFA
+        lda #>irq_rti
+        sta $FFFB
+        ldx #$18
+rest_sid_clr:
+        lda #$00
+        sta $D400,x
+        dex
+        bpl rest_sid_clr
+
+        ; Restore Bank 0 default text mode ($0400 screen, ROM charset, green border)
+        lda $DD00
+        ora #$03
+        sta $DD00
+        lda #$14
+        sta $D018
+        lda #$08
+        sta $D016
+        lda #$1B
+        sta $D011
+        lda #$05                ; green = socket still open & ready
+        sta $D020
+        lda #$00
+        sta $D021
+
+        jsr init_screen
+        jsr ui_restore_header
+        jsr display_status_row4
+
+        ; Re-arm vblank raster IRQ on line 250
+        lda #<irq_vblank
+        sta $FFFE
+        lda #>irq_vblank
+        sta $FFFF
+        lda #$FA
+        sta $D012
+        lda #$1B
+        sta $D011
+        lda #$01
+        sta $D019
+        sta $D01A
+        cli
         rts
 
 ; Stop IRQs/NMI/SID/sprites, close BOTH UDP sockets via $03 $09, restore C64 ROMs & reset.

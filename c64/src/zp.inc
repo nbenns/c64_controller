@@ -1,5 +1,5 @@
 ; ----------------------------------------------------------------------------
-; Zero Page Allocations ($02-$65, $F0-$F9; $FB-$FE kept free)
+; Zero Page Allocations ($02-$66, $F0-$F9; $FB-$FE kept free)
 ; ----------------------------------------------------------------------------
 ZP_CMD_LEN      = $02
 ZP_STAT_LO      = $04
@@ -73,6 +73,7 @@ ZP_INP_CFG      = $4A   ; 7 B staged INPUT_SUB ($4A-$50): ip0..3, port_lo/hi, in
 ZP_INP_CUR      = $51   ; 10 B current scan ($51-$5A): joy2, joy1, keys[0..7]
 ZP_INP_PREV     = $5B   ; 10 B last sent scan ($5B-$64)
 ZP_EXIT_PEND    = $65   ; 1 when EXIT (0x0F) staged awaiting idle socket close
+ZP_STOP_HELD    = $66   ; 1 while RUN/STOP alone is held (edge debounce)
 
 ZP_SRC_LO       = $F0
 ZP_SRC_HI       = $F1
@@ -107,6 +108,7 @@ RASTER_BACK     = $C100 ; 256 B (count + up to 80 [line, reg_lo, val])
 RASTER_FRONT    = $C200 ; 256 B (swapped from $C100 on vblank)
 RESP_BUF        = $C300 ; 512 B (startup control responses; READ_SOCKET is zero-copy)
 STAT_BUF        = $C500 ; 32 B  (NUL-terminated ASCII status string)
+UI_SAVE_BUF     = $C520 ; 40 B  (saved NET IDENT + UDP MODE/PORT header)
 CMD_BUF         = $C600 ; 32 B  (UCI command construction buffer)
 SPR_BACK        = $C700 ; 256 B (count + up to 48 [x_lo, y, ptr, color, flags])
 SPR_FRONT       = $C800 ; 256 B (swapped from $C700 on vblank)

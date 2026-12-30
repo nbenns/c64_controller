@@ -81,6 +81,7 @@ start:
         sta ZP_INP_HB
         sta ZP_INP_LAST_VB
         sta ZP_EXIT_PEND
+        sta ZP_STOP_HELD
         lda #$FF
         sta ZP_TX_SOCK          ; no dedicated TX socket open yet
         lda #DIGI_RING_START
@@ -361,6 +362,7 @@ socket_ready:
         sta $D020
         lda ZP_SOCK
         jsr show_hex_a
+        jsr ui_save_header      ; snapshot NET IDENT + UDP MODE/PORT for RUN/STOP restore
 
         ; Keep CIA1/CIA2 IRQs disabled; bank out BASIC/KERNAL ($01=$35) with I/O on
         lda #$7F
@@ -688,8 +690,9 @@ ui_row12:       .byte " * SID + 4-BIT DIGI PCM AUDIO", 0
 ui_row13:       .byte " * DOUBLE-BUFFERED HIRES / KOALA", 0
 ui_row14:       .byte " * RASTER SPLITS + 48 SPRITES", 0
 ui_row15:       .byte " * REU MOVIES + JOY/KEY INPUT", 0
-ui_row20:       .byte "BORDER: GRN=OK  RED=NO UCI  PUR=ERROR", 0
-ui_row22:       .byte "EXIT: HOLD  C= + RUN/STOP  TO RESET", 0
+ui_row19:       .byte "BORDER: GRN=OK  RED=NO UCI  PUR=ERROR", 0
+ui_row21:       .byte "RUN/STOP     : RETURN TO MAIN SCREEN", 0
+ui_row22:       .byte "C= + RUN/STOP: CLOSE & RESET TO READY.", 0
 ui_row24:       .byte "DOCS: README.MD  (PROTO V1 / 01-0F)", 0
 
 bit_mask_tbl:   .byte $01, $02, $04, $08, $10, $20, $40, $80
