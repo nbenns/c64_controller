@@ -334,7 +334,7 @@ class WorldEngine:
         self.autopilot = autopilot
         self.rng = random.Random(1985)
         self.biome_idx = 0
-        self.scroll_speed = 1.65
+        self.scroll_speed = 1  # integer px/frame (1, 2, 3, 4) for zero-judder $D016 scroll
         self.toast = ""
         self.toast_tmr = 0
         self.hi_score = 0
@@ -499,11 +499,11 @@ class WorldEngine:
             self._set_toast(f"BIOME:{BIOMES[self.biome_idx][0]}")
             self.sfx("coin")
         elif ch == "+":
-            self.scroll_speed = min(3.8, self.scroll_speed + 0.35)
-            self._set_toast(f"SPD:{self.scroll_speed:.1f}")
+            self.scroll_speed = min(4, int(self.scroll_speed) + 1)
+            self._set_toast(f"SPD:{self.scroll_speed}")
         elif ch == "-":
-            self.scroll_speed = max(0.8, self.scroll_speed - 0.35)
-            self._set_toast(f"SPD:{self.scroll_speed:.1f}")
+            self.scroll_speed = max(1, int(self.scroll_speed) - 1)
+            self._set_toast(f"SPD:{self.scroll_speed}")
         else:
             return None
         return self.toast
@@ -677,9 +677,9 @@ class WorldEngine:
             alive.append(a)
         self.actors = alive
 
-    def viewport_bytes(self) -> tuple[bytes, bytes]:
-        """Return (tiles_960b, colors_960b) for scrolling rows 1..24."""
-        start_col = int(self.cam_x // 8)
+    def viewport_bytes(self, col_offset: int = 0) -> tuple[bytes, bytes]:
+        """Return (tiles_960b, colors_960b) for scrolling rows 1..24 starting at `cam_col + col_offset`."""
+        start_col = int(self.cam_x // 8) + col_offset
         tiles = bytearray(24 * 40)
         colors = bytearray(24 * 40)
         for c_off in range(40):
@@ -867,50 +867,67 @@ def main() -> None:
     use_stdin = (not args.dry_run) and sys.stdin.isatty()
     old_term = None
     if use_stdin:
-        import termios
-        import tty
-        old_term = termios.tcgetattr(sys.stdin.fileno())
-        tty.setcbreak(sys.stdin.fileno())
+        try:
+            import termios
+            import tty
+            old_term = termios.tcgetattr(sys.stdin.fileno())
+            tty.setcbreak(sys.stdin.fileno())
+        except Exception:
+            use_stdin = False
+            old_term = None
 
     try:
         with C64Session(args.host, port=args.port, ntsc=args.ntsc, dry_run=args.dry_run, auto_restore=True) as c64:
-            local_ip = c64.enable_input(port=args.port, interval=1)
-            if not args.dry_run:
-                time.sleep(0.03)
-            # Upload custom 128-tile charset ($3800-$3BFF) and 11 custom sprites ($3C00-$3EBF)
+            # 1. Upload custom 128-tile charset ($3800-$3BFF) & 11 sprites ($3C00-$3EBF) BEFORE enabling INPUT_SUB
             c64.send_chunks([chunk_mem_auto(CHARSET_ADDR, charset)])
             if not args.dry_run:
-                time.sleep(0.04)
+                time.sleep(0.05)
             for ptr, shape in spr_bank:
                 c64.send_chunks([chunk_mem_write(0x3000 + (ptr - 0xC0) * 64, shape)])
                 if not args.dry_run:
-                    time.sleep(0.008)
+                    time.sleep(0.015)
 
-            # Initialize both scroll buffers cleanly and switch to Bank 0 custom charset mode
-            tiles, cols = world.viewport_bytes()
+            # 2. Initialize BOTH scroll buffers ($3000 and $3400) + Color RAM, then reliably FLIP 3x
+            tiles, cols = world.viewport_bytes(0)
+            next_tiles, next_cols = world.viewport_bytes(1)
             hud_t, hud_c = world.hud_bytes()
-            for scr in (SCR_A, SCR_B):
-                c64.send_chunks([chunk_mem_rle(scr, hud_t), chunk_mem_rle(scr + 40, tiles)])
-                if not args.dry_run:
-                    time.sleep(0.025)
+            c64.send_chunks([chunk_mem_rle(SCR_A, hud_t), chunk_mem_rle(SCR_A + 40, tiles)])
+            if not args.dry_run:
+                time.sleep(0.04)
+            c64.send_chunks([chunk_mem_rle(SCR_B, hud_t), chunk_mem_rle(SCR_B + 40, next_tiles)])
+            if not args.dry_run:
+                time.sleep(0.04)
             c64.send_chunks([chunk_mem_rle(COLOR_RAM_ADDR, hud_c), chunk_mem_rle(COLOR_RAM_ADDR + 40, cols)])
-            c64.send_chunks([chunk_flip(0, D018_A, d016=0x07, d011=0x1B)])
+            if not args.dry_run:
+                time.sleep(0.04)
+            for r in range(1 if args.dry_run else 3):
+                c64.send_chunks([chunk_flip(0, D018_A, d016=0x07, d011=0x1B)])
+                if not args.dry_run and r < 2:
+                    time.sleep(0.03)
+
+            # 3. Enable INPUT_SUB (interval=2 -> 30 Hz instant response, halves upstream UCI traffic)
+            local_ip = c64.enable_input(port=args.port, interval=2)
+            if not args.dry_run:
+                time.sleep(0.03)
 
             print(f"[sidescroller] SKYLINE RUNNER live ({world.hz} Hz, C64 TX -> {local_ip}:{args.port})")
-            print(f"[sidescroller] Director keys: b=wall p=pipe g=slime f=fireball m=meteor c=coins t=lava n=biome +/-=speed q=quit")
+            print("[sidescroller] Director keys: b=wall p=pipe g=slime f=fireball m=meteor c=coins t=lava n=biome +/-=speed q=quit")
             if dir_sock is not None:
                 print(f"[sidescroller] Remote Director UDP ready on 127.0.0.1:{args.director_port}")
 
             joy2 = joy1 = 0
             keys = b"\x00" * 8
-            buf_idx = 0
+            # Double-buffer state: front_idx is visible; back_idx is pre-rendered across multiple frames!
+            front_idx = 0
             last_col = int(world.cam_x // 8)
             last_colors = cols
+            pending_color_diffs: list[tuple[int, int]] = []
+            preload_stage = 0  # 0=done, 1=top half tiles, 2=bot half tiles, 3=hud
+            preload_tiles = next_tiles
             last_hud = hud_t
             t0 = time.monotonic()
 
             while True:
-                # Poll live Host Game Director commands
                 for raw in _poll_director_inputs(dir_sock, use_stdin):
                     if "q" in raw.lower():
                         return
@@ -923,41 +940,58 @@ def main() -> None:
 
                 world.step(joy2=joy2, joy1=joy1, keys=keys)
                 cur_col = int(world.cam_x // 8)
-                fine_x = 7 - (int(world.cam_x) % 8)  # 38-col masked fine scroll (bit 3 = 0 hides seam!)
+                fine_x = 7 - (int(world.cam_x) % 8)  # 38-col masked fine scroll (bit 3 = 0 hides seam)
 
                 chunks: list[bytes] = []
+                # Swap to ALREADY-PRELOADED back buffer on column boundary (zero tear!)
                 if cur_col != last_col:
                     last_col = cur_col
-                    buf_idx ^= 1
-                    back_scr = SCR_B if buf_idx else SCR_A
-                    d018 = D018_B if buf_idx else D018_A
-                    tiles, cols = world.viewport_bytes()
-                    chunks.append(chunk_mem_rle(back_scr + 40, tiles))
-                    # Sparse color diff keeps Color RAM crisp without wasting bytes
-                    diffs = [(COLOR_RAM_ADDR + 40 + i, cols[i]) for i in range(960) if cols[i] != last_colors[i]]
-                    if diffs:
-                        if len(diffs) <= 120:
-                            chunks.append(chunk_mem_sparse(diffs))
-                        else:
-                            chunks.append(chunk_mem_rle(COLOR_RAM_ADDR + 40, cols))
-                    last_colors = cols
-                    hud_t, _ = world.hud_bytes()
-                    if hud_t != last_hud:
-                        chunks.append(chunk_mem_write(back_scr, hud_t))
-                        last_hud = hud_t
-                    chunks.append(chunk_flip(0, d018, d016=fine_x, d011=0x1B))
-                else:
-                    d018 = D018_B if buf_idx else D018_A
-                    chunks.append(chunk_flip(0, d018, d016=fine_x, d011=0x1B))
+                    front_idx ^= 1
+                    # Queue Color RAM diff for the newly visible column & start preloading next column
+                    _, new_cols = world.viewport_bytes(0)
+                    pending_color_diffs.extend(
+                        (COLOR_RAM_ADDR + 40 + i, new_cols[i])
+                        for i in range(960)
+                        if new_cols[i] != last_colors[i]
+                    )
+                    last_colors = new_cols
+                    preload_tiles, _ = world.viewport_bytes(1)
+                    preload_stage = 1
 
+                # Front buffer FLIP (updates $D018 + $D016 atomically every vblank!)
+                front_d018 = D018_B if front_idx else D018_A
+                chunks.append(chunk_flip(0, front_d018, d016=fine_x, d011=0x1B))
                 chunks.append(chunk_sprite_list(world.build_sprites()))
                 chunks.append(chunk_raster_list(world.build_raster()))
                 if not args.no_sound:
                     chunks.append(chunk_sid_frame(world.build_sid()))
 
+                # Spread back-buffer preload cleanly across frames (keeps every datagram tiny!)
+                back_scr = SCR_A if front_idx else SCR_B
+                if preload_stage == 1:
+                    chunks.append(chunk_mem_rle(back_scr + 40, preload_tiles[:480]))
+                    preload_stage = 2
+                elif preload_stage == 2:
+                    chunks.append(chunk_mem_rle(back_scr + 40 + 480, preload_tiles[480:]))
+                    preload_stage = 3
+                elif preload_stage == 3:
+                    hud_t, _ = world.hud_bytes()
+                    if hud_t != last_hud:
+                        chunks.append(chunk_mem_write(back_scr, hud_t))
+                        last_hud = hud_t
+                    preload_stage = 0
+                elif pending_color_diffs:
+                    batch = pending_color_diffs[:24]
+                    pending_color_diffs = pending_color_diffs[24:]
+                    chunks.append(chunk_mem_sparse(batch))
+
+                # Safety guard: never exceed MAX_UCI_PACKET_BYTES
+                if sum(len(c) for c in chunks) + 4 > MAX_UCI_PACKET_BYTES:
+                    chunks = chunks[:4]
+
                 c64.send_chunks(chunks)
                 if args.dry_run:
-                    if world.frame >= 12:
+                    if world.frame >= 16:
                         break
                 else:
                     rem = (t0 + world.frame * dt) - time.monotonic()
