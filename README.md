@@ -283,6 +283,7 @@ python3 -m host.python.lcars --test
 python3 -m host.python.horror --test
 python3 -m host.python.haunted_basic --test
 python3 -m host.python.cyberpunk --test
+python3 -m host.python.game --test
 python3 tools/check_consistency.py
 python3 tools/test_uci_prg.py
 python3 -m host.python.tests.test_integration
@@ -373,6 +374,13 @@ python3 -m host.python.haunted_basic --host <C64_IP> --ntsc --hold # leave GOODN
 ```bash
 python3 -m host.python.cyberpunk --host <C64_IP> --ntsc            # 18s skyline + spinners + synthwave
 python3 -m host.python.cyberpunk --host <C64_IP> --ntsc --duration 0 --hold
+```
+
+#### `host/python/game.py` — GRAVITY SIEGE (Interactive 60 fps Arcade Game)
+Requires the latest `c64/engine.prg` (`INPUT_SUB` `0x0E` / `INPUT_STATE` `0xB6`). Controls: **Joystick 2** (or 1) or **WASD + SPACE** (`RETURN` to restart); starts in AI attract mode until you press Fire/SPACE.
+```bash
+python3 -m host.python.game --host <C64_IP> --ntsc                  # interactive play
+python3 -m host.python.game --host <C64_IP> --ntsc --autopilot      # watch the AI play
 ```
 
 #### `host/python/movie.py` — REU Full-Screen Movie Encoder & Remote Player
