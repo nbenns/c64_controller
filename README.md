@@ -288,6 +288,7 @@ python3 -m host.python.game --test
 python3 -m host.python.dungeon --test
 python3 -m host.python.dashboard --test
 python3 -m host.python.science --test
+python3 -m host.python.news_feed --test
 python3 tools/check_consistency.py
 python3 tools/test_uci_prg.py
 python3 -m host.python.tests.test_integration
@@ -378,6 +379,13 @@ python3 -m host.python.haunted_basic --host <C64_IP> --ntsc --hold # leave GOODN
 ```bash
 python3 -m host.python.cyberpunk --host <C64_IP> --ntsc            # 18s skyline + spinners + synthwave
 python3 -m host.python.cyberpunk --host <C64_IP> --ntsc --duration 0 --hold
+```
+
+#### `host/python/news_feed.py` — Live Conflict & World News Feed Terminal
+Polls public RSS feeds (**BBC World**, **UN Peace & Security**, **Al Jazeera**, **NYT World** — zero API key), filters conflict/war headlines (toggleable to `ALL`), and renders crisp double-buffered 5-headline pages in 320×200 hires (`N`/`P`/Fire page, `F` toggle `WAR`/`ALL`, `R` refresh).
+```bash
+python3 -m host.python.news_feed --host <C64_IP> --ntsc               # conflict/war headlines
+python3 -m host.python.news_feed --host <C64_IP> --ntsc --filter all  # all world news
 ```
 
 #### `host/python/science.py` — Science & Math 60 fps Visualizer Suite

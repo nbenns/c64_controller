@@ -44,6 +44,7 @@ host-test: host-lib
 	python3 -m host.python.dungeon --test
 	python3 -m host.python.dashboard --test
 	python3 -m host.python.science --test
+	python3 -m host.python.news_feed --test
 
 host-dry-run: host-lib
 	python3 host/python/streamer.py --dry-run --ping
