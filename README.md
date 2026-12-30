@@ -377,13 +377,12 @@ python3 -m host.python.cyberpunk --host <C64_IP> --ntsc            # 18s skyline
 python3 -m host.python.cyberpunk --host <C64_IP> --ntsc --duration 0 --hold
 ```
 
-#### `host/python/sidescroller.py` — SKYLINE RUNNER (Side-Scroller + Live Game Director)
-Mario-style 60 fps double-buffered `$D016` fine-scrolling platformer with custom 128-tile charset (`$3800`), 11 custom hardware sprites (`$3C00–$3EBF`, `ptr = $F0..$FA`), infinite procedural world, and a **live Host Game Director** (terminal keys OR UDP port `6401`) to throw obstacles at the player in real time!
+#### `host/python/sidescroller.py` — SKYLINE RUNNER (Side-Scroller + Web Game Director GUI)
+Mario-style 25 Hz ACK-locked double-buffered `$D016` fine-scrolling platformer with custom 128-tile charset (`$3800`), 14 custom hardware sprites (`$3C00–$3F7F`, `ptr = $F0..$FD`), fixed row-banded Color RAM (zero color streaks), rare pits, enemy-driven waves (Slimes, swooping Bats, bouncing Hoppers, Fireballs, Meteors), and a **zero-dependency Web Game Director GUI** (`http://127.0.0.1:8080`, opens automatically)!
 ```bash
 python3 -m host.python.sidescroller --host <C64_IP> --ntsc             # interactive (Joy 2/1 or WASD+SPACE)
-python3 -m host.python.sidescroller --host <C64_IP> --ntsc --autopilot # AI plays while you throw obstacles!
-# From another terminal (or AI script): b=wall p=pipe g=slime f=fireball m=meteor c=coins t=lava n=biome
-echo -n "m" | nc -u -w0 127.0.0.1 6401
+python3 -m host.python.sidescroller --host <C64_IP> --ntsc --autopilot # AI plays while you spawn enemies in the GUI!
+python3 -m host.python.sidescroller --host <C64_IP> --ntsc --gui-host 0.0.0.0  # control from phone/LAN too
 ```
 
 #### `host/python/game.py` — GRAVITY SIEGE (Interactive 60 fps Arcade Game)

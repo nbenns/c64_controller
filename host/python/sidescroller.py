@@ -25,13 +25,17 @@ Usage:
 """
 
 import argparse
+import http.server
+import json
 import math
 import os
 import random
 import select
 import socket
 import sys
+import threading
 import time
+import webbrowser
 from dataclasses import dataclass
 
 # Allow direct script execution (`python3 host/python/sidescroller.py`).
@@ -80,6 +84,9 @@ SPR_COIN2 = 0xF7
 SPR_FIREBALL = 0xF8
 SPR_METEOR = 0xF9
 SPR_POP = 0xFA
+SPR_BAT1 = 0xFB
+SPR_BAT2 = 0xFC
+SPR_HOPPER = 0xFD
 
 # Custom tile indices (64..82; 0..63 are crisp uppercase font matching C64 screen codes!)
 T_SPACE = 0x20
@@ -334,7 +341,34 @@ def build_sprite_bank() -> list[tuple[int, bytes]]:
         "..#.#..#.#..",
         ".#...##...#.",
     )
-    arts = (hero_idle, hero_run1, hero_run2, hero_jump, slime1, slime2, coin1, coin2, fireball, meteor, pop)
+    bat1 = (
+        "#..........#",
+        "###......###",
+        "####.##.####",
+        ".##########.",
+        "..##.##.##..",
+        "...######...",
+    )
+    bat2 = (
+        "...######...",
+        "..##.##.##..",
+        ".##########.",
+        "####.##.####",
+        "###......###",
+        "#..........#",
+    )
+    hopper = (
+        "..#......#..",
+        "...######...",
+        "..########..",
+        ".##..##..##.",
+        ".##########.",
+        "..###..###..",
+        "...##..##...",
+        "..##....##..",
+        ".###....###.",
+    )
+    arts = (hero_idle, hero_run1, hero_run2, hero_jump, slime1, slime2, coin1, coin2, fireball, meteor, pop, bat1, bat2, hopper)
     return [(SPR_HERO_IDLE + i, _pack_sprite(a)) for i, a in enumerate(arts)]
 
 
@@ -427,20 +461,23 @@ class WorldEngine:
             self._put_future(c + 3, self.GROUND_ROW - 1, T_MTN_R, 5)
 
         # Safe starting runway
-        if c < 22:
+        if c < 18:
             self.cols[c] = col
             return
 
-        # Procedural features with fair playable spacing
+        # Enemy-driven procedural features (pits are rare & max 2 cols wide!)
         self.flat_run += 1
-        if self.flat_run >= 8 and self.rng.random() < 0.22:
-            choice = self.rng.choice(("pipe", "pit", "blocks", "coins", "slime"))
+        if self.flat_run >= 6 and self.rng.random() < 0.30:
+            choice = self.rng.choices(
+                ("slime", "bat", "hopper", "blocks", "coins", "pipe", "pit"),
+                weights=(24, 18, 16, 14, 14, 10, 4),
+                k=1,
+            )[0]
             self.flat_run = 0
             if choice == "pipe":
                 self._place_pipe(c, h=self.rng.choice((2, 3)))
             elif choice == "pit":
-                w = self.rng.choice((2, 3))
-                for dx in range(w):
+                for dx in range(2):
                     for r in range(self.GROUND_ROW, self.ROWS):
                         self._put_future(c + dx, r, T_LAVA_T if r == self.GROUND_ROW + 2 else (T_LAVA_F if r > self.GROUND_ROW + 2 else T_SPACE), 2 if r >= self.GROUND_ROW + 2 else 1)
             elif choice == "blocks":
@@ -455,7 +492,11 @@ class WorldEngine:
                     ay = 16 - int(2.5 * math.sin(dx * math.pi / 3.0))
                     self.actors.append(Actor((c + dx) * 8 + 4, ay * 8, 0.0, 0.0, "coin"))
             elif choice == "slime":
-                self.actors.append(Actor(c * 8 + 4, (self.GROUND_ROW - 1.2) * 8, -0.55, 0.0, "slime"))
+                self.actors.append(Actor(c * 8 + 4, (self.GROUND_ROW - 1.2) * 8, -0.6, 0.0, "slime"))
+            elif choice == "bat":
+                self.actors.append(Actor(c * 8 + 4, self.rng.choice((108.0, 128.0)), -0.9, 0.0, "bat"))
+            elif choice == "hopper":
+                self.actors.append(Actor(c * 8 + 4, (self.GROUND_ROW - 1.4) * 8, -0.7, -3.4, "hopper"))
 
         # Merge any pre-placed future tiles
         if c in self.cols:
@@ -499,6 +540,25 @@ class WorldEngine:
             self.actors.append(Actor(ahead_col * 8, (self.GROUND_ROW - 1.2) * 8, -0.75, 0.0, "slime"))
             self._set_toast("SLIME INBOUND!")
             self.sfx("cue")
+        elif ch == "v":  # Swooping bat!
+            self.actors.append(Actor(self.cam_x + 312, 118.0, -1.25, 0.0, "bat"))
+            self._set_toast("BAT SWOOPING!")
+            self.sfx("cue")
+        elif ch == "h":  # Bouncing hopper!
+            self.actors.append(Actor(ahead_col * 8, (self.GROUND_ROW - 1.5) * 8, -0.9, -3.6, "hopper"))
+            self._set_toast("HOPPER SPAWNED!")
+            self.sfx("cue")
+        elif ch == "s":  # Enemy swarm wave!
+            base_x = self.cam_x + 260
+            self.actors.append(Actor(base_x, (self.GROUND_ROW - 1.2) * 8, -0.8, 0.0, "slime"))
+            self.actors.append(Actor(base_x + 32, 116.0, -1.2, 0.0, "bat"))
+            self.actors.append(Actor(base_x + 64, (self.GROUND_ROW - 1.5) * 8, -0.9, -3.6, "hopper"))
+            self._set_toast("ENEMY SWARM!")
+            self.sfx("meteor")
+        elif ch == "a":  # Toggle autopilot!
+            self.autopilot = not self.autopilot
+            self._set_toast("AI:ON" if self.autopilot else "AI:OFF")
+            self.sfx("coin")
         elif ch == "f":  # Fast fireball from right edge!
             self.actors.append(Actor(self.cam_x + 312, self.py + 2, -2.8, 0.0, "fireball"))
             self._set_toast("FIREBALL!")
@@ -607,7 +667,7 @@ class WorldEngine:
             wx_p = self.cam_x + self.px
             gap_ahead = not self._is_solid(wx_p + 20, self.GROUND_ROW * 8 + 2)
             wall_ahead = self._is_solid(wx_p + 18, self.py + 8)
-            threat = any(a.kind in ("slime", "fireball", "meteor") and 0 < (a.wx - wx_p) < 42 and abs(a.y - self.py) < 28 for a in self.actors)
+            threat = any(a.kind in ("slime", "bat", "hopper", "fireball", "meteor") and 0 < (a.wx - wx_p) < 42 and abs(a.y - self.py) < 28 for a in self.actors)
             jump_req = self.on_ground and (gap_ahead or wall_ahead or threat)
             move_x = 0.0
             if self.px < 80:
@@ -675,6 +735,14 @@ class WorldEngine:
                 if a.age < 10:
                     alive.append(a)
                 continue
+            if a.kind == "bat":
+                a.y += math.sin(a.age * 0.22) * 1.4
+            elif a.kind == "hopper":
+                a.vy = min(5.0, a.vy + 0.28)
+                floor_y = (self.GROUND_ROW - 1.4) * 8.0
+                if a.y >= floor_y:
+                    a.y = floor_y
+                    a.vy = -3.8
             if a.kind == "meteor" and self._is_solid(a.wx, a.y + 8):
                 # Smash impact explosion!
                 alive.append(Actor(a.wx, a.y, 0.0, 0.0, "pop"))
@@ -689,7 +757,7 @@ class WorldEngine:
                     self.score += 100
                     self.sfx("coin")
                     continue
-                if a.kind == "slime" and self.vy > 0 and self.py < a.y:
+                if a.kind in ("slime", "bat", "hopper") and self.vy > 0 and self.py < a.y:
                     # Classic Mario stomp!
                     self.vy = -4.6
                     self.score += 250
@@ -751,6 +819,10 @@ class WorldEngine:
             sy = max(50, min(230, int(round(a.y)) + 50))
             if a.kind == "slime":
                 ptr, col = (SPR_SLIME1 if (self.frame // 8) & 1 else SPR_SLIME2), 2  # bold red enemy!
+            elif a.kind == "bat":
+                ptr, col = (SPR_BAT1 if (self.frame // 4) & 1 else SPR_BAT2), 4  # flapping purple bat!
+            elif a.kind == "hopper":
+                ptr, col = SPR_HOPPER, 3  # bright cyan hopper!
             elif a.kind == "coin":
                 ptr, col = (SPR_COIN1 if (self.frame // 8) & 1 else SPR_COIN2), 7
             elif a.kind == "fireball":
@@ -837,21 +909,150 @@ def _poll_director_inputs(dir_sock: socket.socket | None, use_stdin: bool) -> li
     return cmds
 
 
+DIRECTOR_HTML = """<!doctype html>
+<html><head><meta charset="utf-8"><title>SKYLINE RUNNER — Game Director</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;padding:18px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#0e0e22;color:#e8eefc}
+  h1{margin:0 0 6px;font-size:20px;color:#7df9ff;letter-spacing:1px}
+  .sub{color:#8a96bd;font-size:12px;margin-bottom:14px}
+  .stats{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:16px}
+  .stat{background:#181a36;border:1px solid #2c3163;border-radius:8px;padding:8px 12px;min-width:92px}
+  .stat b{display:block;font-size:18px;color:#ffe066}
+  .stat span{font-size:11px;color:#8a96bd}
+  .sec{margin:14px 0 6px;font-size:12px;color:#8a96bd;text-transform:uppercase;letter-spacing:1.2px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:10px}
+  button{border:0;border-radius:10px;padding:14px 12px;font:700 14px ui-monospace,monospace;color:#fff;cursor:pointer;box-shadow:0 4px 0 rgba(0,0,0,.35);transition:transform .06s}
+  button:active{transform:translateY(2px);box-shadow:0 2px 0 rgba(0,0,0,.35)}
+  .en{background:#c0392b}.en.bat{background:#7d3c98}.en.hop{background:#0e8a9c}.en.sw{background:#a93226;border:2px solid #ff9966}
+  .wd{background:#2d6a4f}.wd.pit{background:#d35400}.wd.coin{background:#b7950b}.wd.bio{background:#34498e}
+  .ct{background:#3b426b}.ct.q{background:#444}
+  #toast{margin-top:12px;min-height:20px;color:#7df9ff;font-size:13px}
+</style></head><body>
+<h1>SKYLINE RUNNER — GAME DIRECTOR</h1>
+<div class="sub">Click buttons to spawn enemies, obstacles & events live on the C64!</div>
+<div class="stats">
+  <div class="stat"><span>SCORE</span><b id="s_score">0</b></div>
+  <div class="stat"><span>COINS</span><b id="s_coins">0</b></div>
+  <div class="stat"><span>LIVES</span><b id="s_lives">3</b></div>
+  <div class="stat"><span>BIOME</span><b id="s_biome">DAY</b></div>
+  <div class="stat"><span>SPEED</span><b id="s_speed">2</b></div>
+  <div class="stat"><span>ACTORS</span><b id="s_actors">0</b></div>
+  <div class="stat"><span>AI</span><b id="s_ai">OFF</b></div>
+</div>
+<div class="sec">Spawn Enemies</div>
+<div class="grid">
+  <button class="en" onclick="cmd('g')">SLIME (g)</button>
+  <button class="en bat" onclick="cmd('v')">BAT (v)</button>
+  <button class="en hop" onclick="cmd('h')">HOPPER (h)</button>
+  <button class="en" onclick="cmd('f')">FIREBALL (f)</button>
+  <button class="en pit" onclick="cmd('m')">METEOR (m)</button>
+  <button class="en sw" onclick="cmd('s')">SWARM! (s)</button>
+</div>
+<div class="sec">World & Events</div>
+<div class="grid">
+  <button class="wd coin" onclick="cmd('c')">COIN RAIN (c)</button>
+  <button class="wd" onclick="cmd('b')">BRICK WALL (b)</button>
+  <button class="wd" onclick="cmd('p')">WARP PIPE (p)</button>
+  <button class="wd pit" onclick="cmd('t')">LAVA PIT (t)</button>
+  <button class="wd bio" onclick="cmd('n')">NEXT BIOME (n)</button>
+</div>
+<div class="sec">Controls</div>
+<div class="grid">
+  <button class="ct" onclick="cmd('-')">SLOWER (-)</button>
+  <button class="ct" onclick="cmd('+')">FASTER (+)</button>
+  <button class="ct" onclick="cmd('a')">TOGGLE AI (a)</button>
+  <button class="ct q" onclick="cmd('q')">QUIT (q)</button>
+</div>
+<div id="toast"></div>
+<script>
+async function cmd(c){
+  const r = await fetch('/api/cmd?c=' + encodeURIComponent(c), {method:'POST'});
+  const j = await r.json();
+  document.getElementById('toast').textContent = j.toast ? 'Sent: ' + j.toast : 'Sent: ' + c;
+  refresh();
+}
+async function refresh(){
+  try {
+    const j = await (await fetch('/api/state')).json();
+    document.getElementById('s_score').textContent = j.score;
+    document.getElementById('s_coins').textContent = j.coins;
+    document.getElementById('s_lives').textContent = j.lives;
+    document.getElementById('s_biome').textContent = j.biome;
+    document.getElementById('s_speed').textContent = j.speed;
+    document.getElementById('s_actors').textContent = j.actors;
+    document.getElementById('s_ai').textContent = j.autopilot ? 'ON' : 'OFF';
+  } catch (e) {}
+}
+setInterval(refresh, 400); refresh();
+</script></body></html>
+"""
+
+
+def _start_director_gui(host: str, port: int, world: WorldEngine, cmd_queue: list[str], lock: threading.Lock):
+    """Launch a zero-dependency local web Game Director panel in a daemon thread."""
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, _fmt, *_args):
+            return  # keep terminal clean
+
+        def do_GET(self):
+            if self.path.startswith("/api/state"):
+                payload = json.dumps({
+                    "score": world.score,
+                    "coins": world.coins,
+                    "lives": world.lives,
+                    "biome": BIOMES[world.biome_idx][0],
+                    "speed": world.scroll_speed,
+                    "actors": len(world.actors),
+                    "autopilot": world.autopilot,
+                    "toast": world.toast,
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            body = DIRECTOR_HTML.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            from urllib.parse import parse_qs, urlparse
+            q = parse_qs(urlparse(self.path).query)
+            ch = (q.get("c") or [""])[0][:1]
+            if ch:
+                with lock:
+                    cmd_queue.append(ch)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"ok": True, "toast": ch}).encode("utf-8"))
+
+    server = http.server.ThreadingHTTPServer((host, port), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server
+
+
 def run_self_tests() -> None:
-    print("[sidescroller-test] Verifying custom charset, 11 sprites, world gen & Game Director...")
+    print("[sidescroller-test] Verifying custom charset, 14 sprites, world gen & Game Director...")
     cs = build_charset()
     assert len(cs) == 1024
     bank = build_sprite_bank()
-    assert len(bank) == 11 and all(len(s) == 64 for _, s in bank)
+    assert len(bank) == 14 and all(len(s) == 64 for _, s in bank)
     assert SPR_BASE_ADDR + len(bank) * 64 <= 0x4000
 
     w = WorldEngine(ntsc=True, autopilot=True)
-    for ch in ("b", "p", "g", "f", "m", "c", "t", "n", "+", "-"):
+    for ch in ("b", "p", "g", "v", "h", "s", "f", "m", "c", "t", "n", "a", "+", "-"):
         assert w.director_command(ch) is not None
     for _ in range(180):
         w.step()
     tiles, cols = w.viewport_bytes()
     assert len(tiles) == 960 and len(cols) == 960
+    assert len(build_fixed_color_ram()) == 1000
     assert len(w.build_sid()) == 25 and len(w.build_raster()) <= 80 and len(w.build_sprites()) <= 8
     pkt = build_packet(0, [chunk_mem_rle(SCR_A + 40, tiles)])
     assert len(pkt) <= MAX_UCI_PACKET_BYTES
@@ -863,6 +1064,10 @@ def main() -> None:
     parser.add_argument("--host", default="10.0.0.34", help="Ultimate II+ IP address")
     parser.add_argument("--port", type=int, default=6400, help="Target UDP port")
     parser.add_argument("--director-port", type=int, default=6401, help="Local UDP port for remote Game Director commands")
+    parser.add_argument("--gui-host", default="127.0.0.1", help="Bind host for web Game Director GUI (use 0.0.0.0 for phone/LAN)")
+    parser.add_argument("--gui-port", type=int, default=8080, help="Port for web Game Director GUI")
+    parser.add_argument("--no-gui", action="store_true", help="Disable the web Game Director GUI")
+    parser.add_argument("--no-browser", action="store_true", help="Start the web GUI without auto-opening a browser")
     parser.add_argument("--ntsc", action="store_true", help="Use NTSC 60 Hz timing (default: PAL 50 Hz)")
     parser.add_argument("--autopilot", action="store_true", help="Let the AI play while you throw obstacles")
     parser.add_argument("--no-sound", action="store_true", help="Disable SID music & SFX")
@@ -889,6 +1094,19 @@ def main() -> None:
             dir_sock.setblocking(False)
         except OSError:
             dir_sock = None
+
+    gui_cmds: list[str] = []
+    gui_lock = threading.Lock()
+    gui_server = None
+    if not args.dry_run and not args.no_gui:
+        try:
+            gui_server = _start_director_gui(args.gui_host, args.gui_port, world, gui_cmds, gui_lock)
+            url = f"http://127.0.0.1:{args.gui_port}"
+            print(f"[sidescroller] Game Director GUI live at {url}")
+            if not args.no_browser:
+                threading.Thread(target=lambda: (time.sleep(0.4), webbrowser.open(url)), daemon=True).start()
+        except OSError as exc:
+            print(f"[sidescroller] NOTE: could not start GUI on port {args.gui_port}: {exc}", file=sys.stderr)
 
     use_stdin = (not args.dry_run) and sys.stdin.isatty()
     old_term = None
@@ -947,7 +1165,12 @@ def main() -> None:
             t0 = time.monotonic()
 
             while True:
-                for raw in _poll_director_inputs(dir_sock, use_stdin):
+                pending_cmds = _poll_director_inputs(dir_sock, use_stdin)
+                if gui_cmds:
+                    with gui_lock:
+                        pending_cmds.extend(gui_cmds)
+                        gui_cmds.clear()
+                for raw in pending_cmds:
                     if "q" in raw.lower():
                         return
                     for ch in raw:
@@ -1020,6 +1243,9 @@ def main() -> None:
             termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, old_term)
         if dir_sock is not None:
             dir_sock.close()
+        if gui_server is not None:
+            gui_server.shutdown()
+            gui_server.server_close()
 
 
 if __name__ == "__main__":
