@@ -282,6 +282,7 @@ python3 -m host.python.mcp_server --test
 python3 -m host.python.lcars --test
 python3 -m host.python.horror --test
 python3 -m host.python.haunted_basic --test
+python3 -m host.python.cyberpunk --test
 python3 tools/check_consistency.py
 python3 tools/test_uci_prg.py
 python3 -m host.python.tests.test_integration
@@ -365,6 +366,12 @@ python3 -m host.python.horror --host <C64_IP> --ntsc --hold        # keep final 
 ```bash
 python3 -m host.python.haunted_basic --host <C64_IP> --ntsc        # fake boot + whispers + scare
 python3 -m host.python.haunted_basic --host <C64_IP> --ntsc --hold # leave GOODNIGHT. on screen
+```
+
+#### `host/python/cyberpunk.py` — NEO-TOKYO 2084 Synthwave Demo
+```bash
+python3 -m host.python.cyberpunk --host <C64_IP> --ntsc            # 18s skyline + spinners + synthwave
+python3 -m host.python.cyberpunk --host <C64_IP> --ntsc --duration 0 --hold
 ```
 
 #### `host/python/movie.py` — REU Full-Screen Movie Encoder & Remote Player
