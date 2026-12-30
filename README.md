@@ -382,11 +382,13 @@ python3 -m host.python.cyberpunk --host <C64_IP> --ntsc            # 18s skyline
 python3 -m host.python.cyberpunk --host <C64_IP> --ntsc --duration 0 --hold
 ```
 
-#### `host/python/fire.py` — Denthor/Asphyxia #19 Flame Effect
-Implements **Denthor/Asphyxia VGA Trainer #19** faithfully: full `0..255` precision heat buffer, random hot/cold coals on the bottom seed rows, classic 4-neighbor average directly underneath (`(1+2+3+4) >> 2`), and the classic **`black → blue → red → orange → yellow → white`** palette mapped straight into full-screen **40×25 Color RAM (`$D800`)** over solid `$A0` ROM blocks via two 250-pair **`MEM_NIBBLE` (`0x0A`, 512 B/frame)** chunks! Interactive controls: `Up`/`Down` heat, `Left`/`Right` wind, `Fire`/`SPACE` cycles `denthor`/`fire`/`plasma`/`arcane`/`venom`.
+#### `host/python/fire.py` — Denthor/Asphyxia #19 Flame Effect (`--res low|high`)
+Implements **Denthor/Asphyxia VGA Trainer #19**: full `0..255` precision heat buffer, random hot/cold coals on the bottom seed rows, classic 4-neighbor average directly underneath (`(1+2+3+4) >> 2`), and the **`black → blue → red → orange → yellow → white`** palette.
+- **`--res low` (40×25, default):** True per-cell **Color RAM (`$D800`)** over solid `$A0` ROM blocks via two 250-pair **`MEM_NIBBLE` (`0x0A`, 512 B/frame)** chunks.
+- **`--res high` (80×50):** 4× sharper sub-pixel flames (4,000 live pixels) using a 256-char 2×2 shade charset at `$3800`, double-buffered across `$3000` ↔ `$3400` via `MEM_RLE`.
 ```bash
-python3 -m host.python.fire --host <C64_IP> --ntsc
-python3 -m host.python.fire --host <C64_IP> --ntsc --palette denthor
+python3 -m host.python.fire --host <C64_IP> --ntsc --res low
+python3 -m host.python.fire --host <C64_IP> --ntsc --res high
 ```
 
 #### `host/python/news_feed.py` — Live Conflict & World News Feed Terminal

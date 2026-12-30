@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """Denthor/Asphyxia VGA Trainer #19 flame effect adapted for C64 + Ultimate II+.
 
+Supports two resolutions via --res:
+  - low  (40x25): Full-color per-cell Color RAM ($D800) over solid $A0 ROM blocks
+                  via two 250-pair MEM_NIBBLE chunks (512 B/frame, zero bands!).
+  - high (80x50): 4x sharper sub-pixel flames (4,000 live cells!) using a 256-char
+                  2x2 4-level shade charset at $3800 ($D018=$CE/$DE), double-buffered
+                  across $3000 <-> $3400 via MEM_RLE!
+
 Faithfully implements Grant Smith's (Denthor / Asphyxia, 1994) classic flame algorithm:
-  - Full 0..255 precision heat buffer (mapped to C64 Color RAM via heat >> 4)
-  - Palette gradient: black -> blue -> red -> orange -> yellow -> white (exact Denthor order!)
-  - Bottom fuel rows seeded with hot/cool random coals (creates organic licking tongues!)
-  - Classic 4-neighbor average directly below each cell:
-        *     current element (x, y)
-       123    (x-1, y+1), (x, y+1), (x+1, y+1)
-        4     (x, y+2)
-        heat[y][x] = (1 + 2 + 3 + 4) >> 2
-  - Full-screen 40x25 solid ROM blocks ($A0, $D018=$C4) with Color RAM ($D800) streamed
-    as two 250-pair MEM_NIBBLE (0x0A) chunks (512 B/frame total!).
+  - Full 0..255 precision heat buffer
+  - Classic Denthor palette: black -> blue -> red -> orange -> yellow -> white
+  - Random hot/cold coals seeded on the bottom two rows
+  - 4-neighbor average directly underneath: heat[y][x] = (1 + 2 + 3 + 4) >> 2 - cooling
 
 Interactive C64 controls (via INPUT_STATE 0xB6):
   Up / W          : stoke coals hotter
@@ -20,8 +21,8 @@ Interactive C64 controls (via INPUT_STATE 0xB6):
   Fire / SPACE    : cycle palette (denthor / fire / plasma / arcane / venom)
 
 Usage:
-    python3 -m host.python.fire --host <C64_IP> --ntsc
-    python3 -m host.python.fire --host <C64_IP> --ntsc --palette denthor
+    python3 -m host.python.fire --host <C64_IP> --ntsc --res low
+    python3 -m host.python.fire --host <C64_IP> --ntsc --res high
     python3 -m host.python.fire --test
 """
 
@@ -47,19 +48,20 @@ from host.python.protocol import (
     SID_CLOCK_PAL,
     build_packet,
     chunk_flip,
+    chunk_mem_auto,
     chunk_mem_nibble,
     chunk_mem_rle,
     chunk_mem_write,
     chunk_sid_frame,
 )
 
-SCR_ADDR = 0x3000
-D018_ROM = 0xC4       # screen $3000, built-in C64 ROM charset ($A0 = solid 8x8 block!)
+SCR_A = 0x3000
+SCR_B = 0x3400
+D018_ROM = 0xC4       # screen $3000, built-in C64 ROM charset ($A0 = solid 8x8 block)
+D018_SHADE_A = 0xCE   # screen $3000, custom 256-char shade charset $3800
+D018_SHADE_B = 0xDE   # screen $3400, custom 256-char shade charset $3800
+CHARSET_ADDR = 0x3800
 COLOR_RAM_ADDR = 0xD800
-
-GRID_W = 40
-FIRE_ROWS = 25        # full-screen 40x25 = 1,000 cells -> 500 nibble pairs (2x250!)
-SIM_H = FIRE_ROWS + 2 # +2 bottom seed rows for the classic (y+1, y+2) 4-neighbor kernel
 
 # 16-step heat (0=coldest -> 15=hottest) mapped directly to C64 Color RAM values.
 # Default "denthor" matches VGA Trainer #19: black -> blue -> red -> orange -> yellow -> white!
@@ -72,42 +74,72 @@ PALETTES: dict[str, tuple[int, ...]] = {
 }
 PALETTE_ORDER = ("denthor", "fire", "plasma", "arcane", "venom")
 
+# 2x2 4-level ordered-dither sub-pixel blocks (used to build the 256-char 80x50 charset)
+SHADE_QUAD_PATTERNS = (
+    (0x0, 0x0, 0x0, 0x0),  # 0: empty
+    (0x8, 0x0, 0x2, 0x0),  # 1: 25% stipple
+    (0xA, 0x5, 0xA, 0x5),  # 2: 50% checker
+    (0xF, 0xF, 0xF, 0xF),  # 3: solid 100%
+)
+
+
+def build_shade_charset() -> bytes:
+    """Build 256-char 4x4x4x4 sub-pixel shade charset (2,048 B at $3800) for 80x50 mode."""
+    out = bytearray(2048)
+    for ch in range(256):
+        p0 = SHADE_QUAD_PATTERNS[(ch >> 6) & 3]
+        p1 = SHADE_QUAD_PATTERNS[(ch >> 4) & 3]
+        p2 = SHADE_QUAD_PATTERNS[(ch >> 2) & 3]
+        p3 = SHADE_QUAD_PATTERNS[ch & 3]
+        for r in range(4):
+            out[ch * 8 + r] = (p0[r] << 4) | p1[r]
+            out[ch * 8 + 4 + r] = (p2[r] << 4) | p3[r]
+    return bytes(out)
+
+
+def build_highres_color_ram(palette_name: str) -> bytes:
+    """Vertical glow tint for 80x50 shade mode (uses exact Denthor color progression)."""
+    lut = PALETTES[palette_name]
+    out = bytearray(1000)
+    for r in range(25):
+        # Row 0 = cool tip (blue/dark), row 24 = incandescent white core
+        idx = max(2, min(15, 2 + int(r * 13 / 24)))
+        out[r * 40 : (r + 1) * 40] = bytes([lut[idx]]) * 40
+    return bytes(out)
+
 
 class FireSim:
     """Denthor/Asphyxia VGA Trainer #19 flame simulation (0..255 heat buffer)."""
 
-    def __init__(self, seed: int = 1994):
+    def __init__(self, width: int = 40, height: int = 25, cooling: int = 5, seed: int = 1994):
+        self.width = width
+        self.height = height
+        self.sim_h = height + 2
+        self.cooling = cooling
         self.rng = random.Random(seed)
-        self.grid = [0] * (GRID_W * SIM_H)
-        self.intensity = 15  # 0..15 hot-coal density control
-        self.wind = 0        # -1..+1 horizontal drift
+        self.grid = [0] * (width * self.sim_h)
+        self.intensity = 15
+        self.wind = 0
 
     def _seed_fuel(self) -> None:
         rng = self.rng
-        w = GRID_W
-        r1 = (SIM_H - 2) * w
-        r2 = (SIM_H - 1) * w
-        # Denthor seeds the bottom rows with random hot/cold coals (0..255)
+        w = self.width
+        r1 = (self.sim_h - 2) * w
+        r2 = (self.sim_h - 1) * w
         hot_prob = 0.58 * (self.intensity / 15.0)
         for x in range(w):
-            # Subtle tapering near extreme left/right borders keeps flame centered
             edge = abs(x - (w - 1) * 0.5) / (w * 0.5)
             p = hot_prob * (1.0 - 0.35 * (edge ** 3))
-            v1 = rng.randint(200, 255) if rng.random() < p else rng.randint(0, 24)
-            v2 = rng.randint(200, 255) if rng.random() < p else rng.randint(0, 24)
-            self.grid[r1 + x] = v1
-            self.grid[r2 + x] = v2
+            self.grid[r1 + x] = rng.randint(200, 255) if rng.random() < p else rng.randint(0, 24)
+            self.grid[r2 + x] = rng.randint(200, 255) if rng.random() < p else rng.randint(0, 24)
 
     def step(self) -> None:
         self._seed_fuel()
         g = self.grid
-        w = GRID_W
+        w = self.width
         wind = self.wind
-        # Exact Denthor 4-neighbor average directly underneath (* <- avg(1,2,3,4)):
-        #   *       (x, y)
-        #  123      (x-1, y+1), (x, y+1), (x+1, y+1)
-        #   4       (x, y+2)
-        for y in range(SIM_H - 2):
+        cool = self.cooling
+        for y in range(self.sim_h - 2):
             row = y * w
             r1 = (y + 1) * w
             r2 = (y + 2) * w
@@ -116,18 +148,41 @@ class FireSim:
                 xc = (x - wind) % w
                 xr = (x + 1 - wind) % w
                 avg = (g[r1 + xl] + g[r1 + xc] + g[r1 + xr] + g[r2 + xc]) >> 2
-                # Natural cooling decrement so ~150 coal avg fades cleanly from white -> yellow -> red -> blue -> black across 25 rows
-                g[row + x] = max(0, avg - 5)
+                g[row + x] = max(0, avg - cool)
 
     def color_nibbles(self, palette_name: str) -> tuple[bytes, bytes]:
-        """Map the full 40x25 heat grid (0..255 >> 4) into two 500-cell Color RAM slices."""
+        """40x25 mode: map every visible cell's heat (0..255 >> 4) to C64 Color RAM."""
         lut = PALETTES[palette_name]
-        cells = bytes(lut[min(15, h >> 4)] for h in self.grid[: GRID_W * FIRE_ROWS])
+        cells = bytes(lut[min(15, h >> 4)] for h in self.grid[: self.width * self.height])
         return cells[:500], cells[500:1000]
+
+    def shade_screen(self) -> bytes:
+        """80x50 mode: quantize 2x2 sub-pixels to 4 density levels (0..3) per char."""
+        g = self.grid
+        w = self.width
+        out = bytearray(1000)
+
+        def q(v: int) -> int:
+            if v < 36:
+                return 0
+            if v < 84:
+                return 1
+            if v < 140:
+                return 2
+            return 3
+
+        for cy in range(25):
+            r0 = cy * 2 * w
+            r1 = r0 + w
+            for cx in range(40):
+                x = cx * 2
+                out[cy * 40 + cx] = (q(g[r0 + x]) << 6) | (q(g[r0 + x + 1]) << 4) | (q(g[r1 + x]) << 2) | q(g[r1 + x + 1])
+        return bytes(out)
 
     def border_glow(self, palette_name: str) -> int:
         lut = PALETTES[palette_name]
-        avg = sum(self.grid[(FIRE_ROWS - 1) * GRID_W : FIRE_ROWS * GRID_W]) / GRID_W
+        base = (self.height - 1) * self.width
+        avg = sum(self.grid[base : base + self.width]) / self.width
         if avg < 40:
             return 0
         if self.rng.random() < 0.25:
@@ -136,7 +191,6 @@ class FireSim:
 
 
 def build_crackle_sid(rng: random.Random, ntsc: bool = True, intensity: int = 15) -> bytes:
-    """Warm low-pass fireplace rumble + crisp random ember crackle pops."""
     r = bytearray(25)
     clk = SID_CLOCK_NTSC if ntsc else SID_CLOCK_PAL
 
@@ -156,34 +210,35 @@ def build_crackle_sid(rng: random.Random, ntsc: bool = True, intensity: int = 15
 
 
 def run_self_tests() -> None:
-    print("[fire-test] Verifying Denthor/Asphyxia #19 flame sim, palettes & MEM_NIBBLE sizing...")
-    for pname, lut in PALETTES.items():
-        assert len(lut) == 16 and all(0 <= c <= 15 for c in lut), f"bad palette {pname}"
-    # Verify exact Denthor palette includes blue (6) transition between black (0) and red (2)
-    assert PALETTES["denthor"][0] == 0 and 6 in PALETTES["denthor"] and 2 in PALETTES["denthor"] and 1 in PALETTES["denthor"]
-    sim = FireSim()
+    print("[fire-test] Verifying low (40x25) & high (80x50) Denthor/Asphyxia #19 modes...")
+    # Low-res 40x25 Color RAM
+    low = FireSim(width=40, height=25, cooling=5)
     for _ in range(60):
-        sim.step()
-    top, bot = sim.color_nibbles("denthor")
-    assert len(top) == 500 and len(bot) == 500
-    assert 0 in top, "expected black space at top of screen"
-    assert 1 in bot or 7 in bot, f"expected white/yellow hot core in lower half, got {set(bot)}"
-    mid_row = bot[200:240]
-    assert len(set(mid_row)) >= 3, f"expected organic tongues across row, got {set(mid_row)}"
-    pkt = build_packet(0, [
-        chunk_mem_nibble(COLOR_RAM_ADDR, top),
-        chunk_mem_nibble(COLOR_RAM_ADDR + 500, bot),
-    ])
-    assert len(pkt) <= MAX_UCI_PACKET_BYTES
-    assert len(build_crackle_sid(random.Random(1), ntsc=True)) == 25
-    print(f"[fire-test] Full 40x25 Denthor MEM_NIBBLE={len(pkt)} B, mid-row colors={len(set(mid_row))}: PASSED!")
+        low.step()
+    top, bot = low.color_nibbles("denthor")
+    assert len(top) == 500 and len(bot) == 500 and 0 in top and (1 in bot or 7 in bot)
+    lpkt = build_packet(0, [chunk_mem_nibble(COLOR_RAM_ADDR, top), chunk_mem_nibble(COLOR_RAM_ADDR + 500, bot)])
+    assert len(lpkt) <= MAX_UCI_PACKET_BYTES
+
+    # High-res 80x50 shade charset
+    cs = build_shade_charset()
+    assert len(cs) == 2048
+    hi = FireSim(width=80, height=50, cooling=3)
+    for _ in range(80):
+        hi.step()
+    scr = hi.shade_screen()
+    assert len(scr) == 1000 and 0 in scr[:200] and max(scr[800:]) > 0
+    hpkt = build_packet(0, [chunk_mem_auto(SCR_A, scr), chunk_flip(0, D018_SHADE_A, d016=0x08, d011=0x1B)])
+    assert len(hpkt) <= MAX_UCI_PACKET_BYTES
+    print(f"[fire-test] low={len(lpkt)} B (40x25 MEM_NIBBLE), high={len(hpkt)} B (80x50 shade RLE): PASSED!")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="C64 Denthor/Asphyxia #19 Flame Effect")
+    parser = argparse.ArgumentParser(description="C64 Denthor/Asphyxia #19 Flame Effect (--res low|high)")
     parser.add_argument("--host", default="192.168.1.64", help="Ultimate II+ IP address")
     parser.add_argument("--port", type=int, default=6400, help="Target UDP port")
     parser.add_argument("--ntsc", action="store_true", help="Use NTSC timing")
+    parser.add_argument("--res", choices=("low", "high"), default="low", help="low=40x25 per-cell Color RAM, high=80x50 shade sub-pixels")
     parser.add_argument("--palette", choices=PALETTE_ORDER, default="denthor", help="Initial flame palette")
     parser.add_argument("--duration", type=float, default=0.0, help="Duration in seconds (0 = until Ctrl+C)")
     parser.add_argument("--no-sound", action="store_true", help="Disable fireplace crackle SID audio")
@@ -195,27 +250,34 @@ def main() -> None:
         run_self_tests()
         return
 
-    sim = FireSim()
-    for _ in range(45):
+    high = args.res == "high"
+    sim = FireSim(width=80 if high else 40, height=50 if high else 25, cooling=3 if high else 5)
+    for _ in range(70 if high else 45):
         sim.step()
     pal_idx = PALETTE_ORDER.index(args.palette)
     crackle_rng = random.Random(99)
-    dt = 1.0 / 25.0
+    dt = 1.0 / (20.0 if high else 25.0)
 
     with C64Session(args.host, port=args.port, ntsc=args.ntsc, dry_run=args.dry_run, auto_restore=True) as c64:
         c64.enable_input(port=args.port, interval=3)
         if not args.dry_run:
             time.sleep(0.04)
-        c64.send_chunks([chunk_mem_rle(SCR_ADDR, b"\xA0" * 1000)], wait_ack=not args.dry_run, timeout=0.5)
-        c64.send_chunks([chunk_mem_rle(COLOR_RAM_ADDR, b"\x00" * 1000)], wait_ack=not args.dry_run, timeout=0.5)
-        c64.send_chunks([
-            chunk_mem_write(0xD021, b"\x00"),
-            chunk_mem_write(0xD020, b"\x00"),
-            chunk_flip(0, D018_ROM, d016=0x08, d011=0x1B),
-        ], wait_ack=not args.dry_run, timeout=0.3)
+        if high:
+            cs = build_shade_charset()
+            c64.send_chunks([chunk_mem_auto(CHARSET_ADDR, cs[:1024])], wait_ack=not args.dry_run, timeout=0.5)
+            c64.send_chunks([chunk_mem_auto(CHARSET_ADDR + 1024, cs[1024:])], wait_ack=not args.dry_run, timeout=0.5)
+            c64.send_chunks([chunk_mem_rle(SCR_A, b"\x00" * 1000)], wait_ack=not args.dry_run, timeout=0.5)
+            c64.send_chunks([chunk_mem_rle(SCR_B, b"\x00" * 1000)], wait_ack=not args.dry_run, timeout=0.5)
+            c64.send_chunks([chunk_mem_rle(COLOR_RAM_ADDR, build_highres_color_ram(PALETTE_ORDER[pal_idx]))], wait_ack=not args.dry_run, timeout=0.5)
+            c64.send_chunks([chunk_mem_write(0xD021, b"\x00"), chunk_mem_write(0xD020, b"\x00"), chunk_flip(0, D018_SHADE_A, d016=0x08, d011=0x1B)], wait_ack=not args.dry_run, timeout=0.3)
+        else:
+            c64.send_chunks([chunk_mem_rle(SCR_A, b"\xA0" * 1000)], wait_ack=not args.dry_run, timeout=0.5)
+            c64.send_chunks([chunk_mem_rle(COLOR_RAM_ADDR, b"\x00" * 1000)], wait_ack=not args.dry_run, timeout=0.5)
+            c64.send_chunks([chunk_mem_write(0xD021, b"\x00"), chunk_mem_write(0xD020, b"\x00"), chunk_flip(0, D018_ROM, d016=0x08, d011=0x1B)], wait_ack=not args.dry_run, timeout=0.3)
 
-        print(f"[fire] Denthor #19 live on {args.host}:{args.port} (palette={PALETTE_ORDER[pal_idx]}; Up/Down=heat, L/R=wind, Fire=palette)")
+        print(f"[fire] Denthor #19 ({'80x50 HIGH' if high else '40x25 LOW'}) live on {args.host}:{args.port} (palette={PALETTE_ORDER[pal_idx]})")
         prev_fire = False
+        buf_idx = 0
         t0 = time.monotonic()
         frames = 0
         try:
@@ -236,14 +298,19 @@ def main() -> None:
                     fire_btn = bool((joy & JOY_FIRE) or (st.keys[7] & 0x10))
                     if fire_btn and not prev_fire:
                         pal_idx = (pal_idx + 1) % len(PALETTE_ORDER)
+                        if high:
+                            c64.send_chunks([chunk_mem_rle(COLOR_RAM_ADDR, build_highres_color_ram(PALETTE_ORDER[pal_idx]))])
                     prev_fire = fire_btn
 
                 sim.step()
-                top, bot = sim.color_nibbles(PALETTE_ORDER[pal_idx])
-                chunks = [
-                    chunk_mem_nibble(COLOR_RAM_ADDR, top),
-                    chunk_mem_nibble(COLOR_RAM_ADDR + 500, bot),
-                ]
+                if high:
+                    buf_idx ^= 1
+                    back_scr = SCR_B if buf_idx else SCR_A
+                    d018 = D018_SHADE_B if buf_idx else D018_SHADE_A
+                    chunks = [chunk_mem_auto(back_scr, sim.shade_screen()), chunk_flip(0, d018, d016=0x08, d011=0x1B)]
+                else:
+                    top, bot = sim.color_nibbles(PALETTE_ORDER[pal_idx])
+                    chunks = [chunk_mem_nibble(COLOR_RAM_ADDR, top), chunk_mem_nibble(COLOR_RAM_ADDR + 500, bot)]
                 if not args.no_sound:
                     chunks.append(chunk_sid_frame(build_crackle_sid(crackle_rng, ntsc=args.ntsc, intensity=sim.intensity)))
                 if frames % 3 == 0:

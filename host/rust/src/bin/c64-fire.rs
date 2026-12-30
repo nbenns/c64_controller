@@ -1,19 +1,21 @@
-//! Rust equivalent of `host/python/fire.py` — Denthor/Asphyxia VGA Trainer #19 flame effect.
+//! Rust equivalent of `host/python/fire.py` — Denthor/Asphyxia #19 (`--res low|high`).
 
 use std::time::{Duration, Instant};
 
+use c64_host::generators::{build_shade_charset, SHADE_QUAD_PATTERNS};
 use c64_host::hires::Rng;
 use c64_host::{
     has_flag, parse_flag_value, C64Session, PacketWriter, C64_JOY_DOWN, C64_JOY_FIRE, C64_JOY_LEFT,
     C64_JOY_RIGHT, C64_JOY_UP, SID_CLOCK_NTSC, SID_CLOCK_PAL,
 };
 
-const SCR_ADDR: u16 = 0x3000;
+const SCR_A: u16 = 0x3000;
+const SCR_B: u16 = 0x3400;
 const D018_ROM: u8 = 0xC4;
+const D018_SHADE_A: u8 = 0xCE;
+const D018_SHADE_B: u8 = 0xDE;
+const CHARSET_ADDR: u16 = 0x3800;
 const COLOR_RAM_ADDR: u16 = 0xD800;
-const GRID_W: usize = 40;
-const FIRE_ROWS: usize = 25;
-const SIM_H: usize = FIRE_ROWS + 2;
 
 const PALETTES: [(&str, [u8; 16]); 5] = [
     ("denthor", [0, 0, 6, 6, 2, 2, 2, 8, 8, 8, 7, 7, 7, 1, 1, 1]),
@@ -23,28 +25,52 @@ const PALETTES: [(&str, [u8; 16]); 5] = [
     ("venom",   [0, 0, 11, 5, 5, 5, 13, 13, 13, 7, 7, 7, 1, 1, 1, 1]),
 ];
 
-fn step_fire(grid: &mut [u8], rng: &mut Rng, intensity: i32, wind: i32) {
-    let r1_s = (SIM_H - 2) * GRID_W;
-    let r2_s = (SIM_H - 1) * GRID_W;
+fn highres_colors(lut: &[u8; 16]) -> [u8; 1000] {
+    let mut out = [0u8; 1000];
+    for r in 0..25 {
+        let idx = (2 + (r * 13) / 24).clamp(2, 15);
+        out[r * 40..(r + 1) * 40].fill(lut[idx]);
+    }
+    out
+}
+
+fn step_fire(grid: &mut [u8], w: usize, h: usize, cooling: u16, rng: &mut Rng, intensity: i32, wind: i32) {
+    let sim_h = h + 2;
+    let r1_s = (sim_h - 2) * w;
+    let r2_s = (sim_h - 1) * w;
     let hot_prob = 0.58 * (intensity as f64 / 15.0);
-    for x in 0..GRID_W {
-        let edge = ((x as f64 - 19.5).abs() / 20.0).powi(3);
+    for x in 0..w {
+        let edge = ((x as f64 - (w - 1) as f64 * 0.5).abs() / (w as f64 * 0.5)).powi(3);
         let p = hot_prob * (1.0 - 0.35 * edge);
         grid[r1_s + x] = if rng.next_f64() < p { rng.range_i32(200, 255) as u8 } else { rng.range_i32(0, 24) as u8 };
         grid[r2_s + x] = if rng.next_f64() < p { rng.range_i32(200, 255) as u8 } else { rng.range_i32(0, 24) as u8 };
     }
-    for y in 0..(SIM_H - 2) {
-        let row = y * GRID_W;
-        let r1 = (y + 1) * GRID_W;
-        let r2 = (y + 2) * GRID_W;
-        for x in 0..GRID_W {
-            let xl = (x as i32 - 1 - wind).rem_euclid(GRID_W as i32) as usize;
-            let xc = (x as i32 - wind).rem_euclid(GRID_W as i32) as usize;
-            let xr = (x as i32 + 1 - wind).rem_euclid(GRID_W as i32) as usize;
+    for y in 0..(sim_h - 2) {
+        let row = y * w;
+        let r1 = (y + 1) * w;
+        let r2 = (y + 2) * w;
+        for x in 0..w {
+            let xl = (x as i32 - 1 - wind).rem_euclid(w as i32) as usize;
+            let xc = (x as i32 - wind).rem_euclid(w as i32) as usize;
+            let xr = (x as i32 + 1 - wind).rem_euclid(w as i32) as usize;
             let avg = (grid[r1 + xl] as u16 + grid[r1 + xc] as u16 + grid[r1 + xr] as u16 + grid[r2 + xc] as u16) >> 2;
-            grid[row + x] = avg.saturating_sub(5) as u8;
+            grid[row + x] = avg.saturating_sub(cooling) as u8;
         }
     }
+}
+
+fn shade_screen(grid: &[u8]) -> [u8; 1000] {
+    let q = |v: u8| if v < 36 { 0u8 } else if v < 84 { 1 } else if v < 140 { 2 } else { 3 };
+    let mut out = [0u8; 1000];
+    for cy in 0..25 {
+        let r0 = cy * 2 * 80;
+        let r1 = r0 + 80;
+        for cx in 0..40 {
+            let x = cx * 2;
+            out[cy * 40 + cx] = (q(grid[r0 + x]) << 6) | (q(grid[r0 + x + 1]) << 4) | (q(grid[r1 + x]) << 2) | q(grid[r1 + x + 1]);
+        }
+    }
+    out
 }
 
 fn crackle_sid(rng: &mut Rng, ntsc: bool, intensity: i32) -> [u8; 25] {
@@ -63,41 +89,67 @@ fn crackle_sid(rng: &mut Rng, ntsc: bool, intensity: i32) -> [u8; 25] {
 }
 
 fn main() {
+    let _ = SHADE_QUAD_PATTERNS;
     let args: Vec<String> = std::env::args().collect();
     let host = parse_flag_value(&args, "--host").unwrap_or_else(|| "192.168.1.64".into());
     let port: u16 = parse_flag_value(&args, "--port").and_then(|v| v.parse().ok()).unwrap_or(6400);
     let ntsc = has_flag(&args, "--ntsc");
     let dry_run = has_flag(&args, "--dry-run");
     let no_sound = has_flag(&args, "--no-sound");
+    let high = parse_flag_value(&args, "--res").as_deref() == Some("high");
     let dur: f64 = parse_flag_value(&args, "--duration").and_then(|v| v.parse().ok()).unwrap_or(0.0);
     let pal_name = parse_flag_value(&args, "--palette").unwrap_or_else(|| "denthor".into());
     let mut pi = PALETTES.iter().position(|(n, _)| *n == pal_name).unwrap_or(0);
 
-    let mut grid = [0u8; GRID_W * SIM_H];
+    let (w, h, cooling) = if high { (80usize, 50usize, 3u16) } else { (40, 25, 5) };
+    let mut grid = vec![0u8; w * (h + 2)];
     let mut rng = Rng::new(1994);
     let (mut intensity, mut wind) = (15i32, 0i32);
-    for _ in 0..45 { step_fire(&mut grid, &mut rng, intensity, wind); }
+    for _ in 0..(if high { 70 } else { 45 }) { step_fire(&mut grid, w, h, cooling, &mut rng, intensity, wind); }
 
     let mut session = C64Session::connect(&host, port, 6400, dry_run, true).unwrap().with_ntsc(ntsc);
     session.enable_input(&host, port, 3);
-    let mut buf = [0u8; 700];
-    let seq = session.next_seq();
-    let mut w = PacketWriter::new(&mut buf, seq).unwrap();
-    let _ = w.mem_rle(SCR_ADDR, &[0xA0u8; 1000])
-        .and_then(|w| w.mem_rle(COLOR_RAM_ADDR, &[0u8; 1000]))
-        .and_then(|w| w.mem_write(0xD021, &[0]))
-        .and_then(|w| w.mem_write(0xD020, &[0]))
-        .and_then(|w| w.flip(0, D018_ROM, 0x08, 0x1B));
-    let pkt = w.as_bytes().to_vec();
-    let _ = session.send_raw(&pkt);
+    let mut buf = [0u8; 1400];
+    if high {
+        let cs = build_shade_charset();
+        for (off, chunk) in [(0u16, &cs[..1024]), (1024, &cs[1024..])] {
+            let seq = session.next_seq();
+            let mut wr = PacketWriter::new(&mut buf, seq).unwrap();
+            let _ = wr.mem_auto(CHARSET_ADDR + off, chunk);
+            let pkt = wr.as_bytes().to_vec();
+            let _ = session.send_raw(&pkt);
+            if !dry_run { std::thread::sleep(Duration::from_millis(60)); }
+        }
+        let seq = session.next_seq();
+        let mut wr = PacketWriter::new(&mut buf, seq).unwrap();
+        let _ = wr.mem_rle(SCR_A, &[0u8; 1000])
+            .and_then(|wr| wr.mem_rle(SCR_B, &[0u8; 1000]))
+            .and_then(|wr| wr.mem_rle(COLOR_RAM_ADDR, &highres_colors(&PALETTES[pi].1)))
+            .and_then(|wr| wr.mem_write(0xD021, &[0]))
+            .and_then(|wr| wr.mem_write(0xD020, &[0]))
+            .and_then(|wr| wr.flip(0, D018_SHADE_A, 0x08, 0x1B));
+        let pkt = wr.as_bytes().to_vec();
+        let _ = session.send_raw(&pkt);
+    } else {
+        let seq = session.next_seq();
+        let mut wr = PacketWriter::new(&mut buf, seq).unwrap();
+        let _ = wr.mem_rle(SCR_A, &[0xA0u8; 1000])
+            .and_then(|wr| wr.mem_rle(COLOR_RAM_ADDR, &[0u8; 1000]))
+            .and_then(|wr| wr.mem_write(0xD021, &[0]))
+            .and_then(|wr| wr.mem_write(0xD020, &[0]))
+            .and_then(|wr| wr.flip(0, D018_ROM, 0x08, 0x1B));
+        let pkt = wr.as_bytes().to_vec();
+        let _ = session.send_raw(&pkt);
+    }
     if !dry_run { std::thread::sleep(Duration::from_millis(60)); }
 
-    println!("[c64-fire] Denthor #19 live on {host}:{port} (palette={}; Up/Down=heat, L/R=wind, Fire=palette)", PALETTES[pi].0);
+    println!("[c64-fire] Denthor #19 ({}) live on {host}:{port}", if high { "80x50 HIGH" } else { "40x25 LOW" });
     let mut prev_fire = false;
-    let mut mapped = [0u8; GRID_W * FIRE_ROWS];
+    let mut buf_idx = 0usize;
+    let mut mapped = [0u8; 1000];
     let t0 = Instant::now();
     let mut f = 0usize;
-    let dt = Duration::from_millis(40);
+    let dt = Duration::from_millis(if high { 50 } else { 40 });
     while dur <= 0.0 || t0.elapsed().as_secs_f64() < dur {
         if let Some(st) = session.poll_input() {
             let joy = st.joy2 | st.joy1;
@@ -106,18 +158,34 @@ fn main() {
             wind = if joy & C64_JOY_LEFT != 0 || st.keys[1] & 0x04 != 0 { -1 }
                 else if joy & C64_JOY_RIGHT != 0 || st.keys[2] & 0x04 != 0 { 1 } else { 0 };
             let fb = joy & C64_JOY_FIRE != 0 || st.keys[7] & 0x10 != 0;
-            if fb && !prev_fire { pi = (pi + 1) % PALETTES.len(); }
+            if fb && !prev_fire {
+                pi = (pi + 1) % PALETTES.len();
+                if high {
+                    let seq = session.next_seq();
+                    let mut wr = PacketWriter::new(&mut buf, seq).unwrap();
+                    let _ = wr.mem_rle(COLOR_RAM_ADDR, &highres_colors(&PALETTES[pi].1));
+                    let pkt = wr.as_bytes().to_vec();
+                    let _ = session.send_raw(&pkt);
+                }
+            }
             prev_fire = fb;
         }
-        step_fire(&mut grid, &mut rng, intensity, wind);
-        let lut = &PALETTES[pi].1;
-        for i in 0..mapped.len() { mapped[i] = lut[(grid[i] >> 4) as usize]; }
+        step_fire(&mut grid, w, h, cooling, &mut rng, intensity, wind);
         let seq = session.next_seq();
-        let mut w = PacketWriter::new(&mut buf, seq).unwrap();
-        let _ = w.mem_nibble(COLOR_RAM_ADDR, &mapped[..500])
-            .and_then(|w| w.mem_nibble(COLOR_RAM_ADDR + 500, &mapped[500..1000]));
-        if !no_sound { let _ = w.sid_frame(&crackle_sid(&mut rng, ntsc, intensity)); }
-        let pkt = w.as_bytes().to_vec();
+        let mut wr = PacketWriter::new(&mut buf, seq).unwrap();
+        if high {
+            buf_idx ^= 1;
+            let back = if buf_idx != 0 { SCR_B } else { SCR_A };
+            let d018 = if buf_idx != 0 { D018_SHADE_B } else { D018_SHADE_A };
+            let _ = wr.mem_auto(back, &shade_screen(&grid)).and_then(|wr| wr.flip(0, d018, 0x08, 0x1B));
+        } else {
+            let lut = &PALETTES[pi].1;
+            for i in 0..1000 { mapped[i] = lut[(grid[i] >> 4) as usize]; }
+            let _ = wr.mem_nibble(COLOR_RAM_ADDR, &mapped[..500])
+                .and_then(|wr| wr.mem_nibble(COLOR_RAM_ADDR + 500, &mapped[500..1000]));
+        }
+        if !no_sound { let _ = wr.sid_frame(&crackle_sid(&mut rng, ntsc, intensity)); }
+        let pkt = wr.as_bytes().to_vec();
         let _ = session.send_raw(&pkt);
         f += 1;
         if dry_run && f >= 8 { break; }
