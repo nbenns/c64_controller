@@ -32,6 +32,7 @@ Usage:
 import argparse
 import datetime
 import json
+import math
 import os
 import shutil
 import socket
@@ -581,71 +582,87 @@ def main() -> None:
         print(f"[dashboard] Live on {args.host}:{args.port} (1 Hz delta updates; B/Fire=border, R=refresh, Ctrl+C=quit)")
         prev_health = "OK"
         prev_btn = False
-        copper_phase = 0
+        copper_frame = 0
+        next_metrics = time.monotonic()
+        hz = 60 if args.ntsc else 50
+        copper_dt = 1.0 / hz
         try:
             while True:
-                t_start = time.monotonic()
+                t_tick = time.monotonic()
                 st = c64.poll_input()
                 if st is not None:
                     btn = bool((st.joy2 & JOY_FIRE) or (st.joy1 & JOY_FIRE) or (st.keys[3] & 0x10))  # Fire or B
                     if btn and not prev_btn:
                         b_idx = (b_idx + 1) % len(border_modes)
+                        bmode = border_modes[b_idx]
+                        if bmode == "black":
+                            c64.send_chunks([chunk_raster_list([]), chunk_mem_write(0xD020, b"\x00")])
+                        elif bmode == "status":
+                            c64.send_chunks([chunk_raster_list([])])
+                        next_metrics = 0.0  # refresh MODE label immediately
                     prev_btn = btn
                     if st.keys[2] & 0x02:  # R key
                         metrics.refresh_git(force=True)
                         if not args.no_weather:
                             metrics.refresh_weather(force=True)
-
-                metrics.refresh_git()
-                if not args.no_weather and not args.dry_run:
-                    metrics.refresh_weather()
-
-                cpu = metrics.cpu_hist[-1] if metrics.cpu_hist else 0.0
-                _, _, mem_p, _ = metrics.read_mem()
-                temp = metrics.read_temp_c()
-                h_label, h_col = _compute_health(cpu, mem_p, temp)
+                        next_metrics = 0.0
 
                 bmode = border_modes[b_idx]
-                cv.render_snapshot(metrics, h_label, bmode.upper())
-                diffs = cv.diff_chunks()
-                cv.mark_all_sent()
 
-                # Batch diffs cleanly under MAX_UCI_PACKET_BYTES
-                batch: list[bytes] = []
-                bsize = 4
-                for ch in diffs:
-                    if batch and bsize + len(ch) > 500:
+                # 1 Hz metrics & minimal cell-diff updates (keeps screen rock-steady)
+                if t_tick >= next_metrics:
+                    next_metrics = t_tick + 1.0
+                    metrics.refresh_git()
+                    if not args.no_weather and not args.dry_run:
+                        metrics.refresh_weather()
+
+                    cpu = metrics.cpu_hist[-1] if metrics.cpu_hist else 0.0
+                    _, _, mem_p, _ = metrics.read_mem()
+                    temp = metrics.read_temp_c()
+                    h_label, h_col = _compute_health(cpu, mem_p, temp)
+
+                    cv.render_snapshot(metrics, h_label, bmode.upper())
+                    diffs = cv.diff_chunks()
+                    cv.mark_all_sent()
+
+                    batch: list[bytes] = []
+                    bsize = 4
+                    for ch in diffs:
+                        if batch and bsize + len(ch) > 500:
+                            c64.send_chunks(batch)
+                            if not args.dry_run:
+                                time.sleep(0.015)
+                            batch = []
+                            bsize = 4
+                        batch.append(ch)
+                        bsize += len(ch)
+                    if batch:
                         c64.send_chunks(batch)
+
+                    if bmode == "status":
+                        c64.send_chunks([chunk_mem_write(0xD020, bytes([h_col]))])
+                    elif bmode == "black":
+                        c64.send_chunks([chunk_mem_write(0xD020, b"\x00")])
+
+                    if h_label == "ALERT" and prev_health != "ALERT" and not args.no_alerts:
+                        c64.send_chunks([chunk_sid_frame(build_sid_registers(880.0, gate=True, ntsc=args.ntsc))])
                         if not args.dry_run:
-                            time.sleep(0.015)
-                        batch = []
-                        bsize = 4
-                    batch.append(ch)
-                    bsize += len(ch)
-                if batch:
-                    c64.send_chunks(batch)
+                            time.sleep(0.12)
+                        c64.mute_sid()
+                    prev_health = h_label
 
-                # Border indicator / subtle copper mode
-                if bmode == "black":
-                    c64.send_chunks([chunk_raster_list([]), chunk_mem_write(0xD020, b"\x00")])
-                elif bmode == "status":
-                    c64.send_chunks([chunk_raster_list([]), chunk_mem_write(0xD020, bytes([h_col]))])
-                else:
-                    y0 = int(120 + 50 * (copper_phase % 2 * 2 - 1) * 0.4)
-                    copper_phase += 1
-                    c64.send_chunks([chunk_raster_list([(y0, 0x20, 6), (y0 + 8, 0x20, 14), (y0 + 16, 0x20, 3), (y0 + 24, 0x20, 14), (y0 + 32, 0x20, 6), (y0 + 40, 0x20, 0)])])
-
-                # Optional gentle alert chime when transitioning into ALERT
-                if h_label == "ALERT" and prev_health != "ALERT" and not args.no_alerts:
-                    c64.send_chunks([chunk_sid_frame(build_sid_registers(880.0, gate=True, ntsc=args.ntsc))])
-                    if not args.dry_run:
-                        time.sleep(0.12)
-                    c64.mute_sid()
-                prev_health = h_label
+                # Smooth 50/60 fps border copper bar when in copper mode!
+                if bmode == "copper":
+                    y0 = int(134 + 78 * math.sin(copper_frame * 0.045))
+                    pal = (6, 14, 3, 1, 3, 14, 6, 0)
+                    splits = [(y0 + i * 4, 0x20, col) for i, col in enumerate(pal)]
+                    c64.send_chunks([chunk_raster_list(splits)])
+                    copper_frame += 1
 
                 if args.dry_run:
                     break
-                rem = 1.0 - (time.monotonic() - t_start)
+                target_dt = copper_dt if bmode == "copper" else 0.05
+                rem = target_dt - (time.monotonic() - t_tick)
                 if rem > 0:
                     time.sleep(rem)
         except KeyboardInterrupt:
