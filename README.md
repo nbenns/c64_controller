@@ -17,8 +17,8 @@ A raster-synchronized remote demo engine where a modern host (**Python** or **Ru
 ## Project Layout
 - **`c64/src/`:** Modular `ca65` receiver — `engine.s`, `zp.inc`, `chunks.inc` (`0x01`–`0x0C` + `nmi_digi`), `input.inc` (`0x0E` + `0xB6`), `reu.inc` (`0x0D`), `uci.inc`, `irq.inc`, `diag.inc`, `ui.inc`.
 - **`host/c/`:** Portable zero-heap C99 ABI library (`libc64streamer.so`) + C test binary.
-- **`host/python/`:** Core SDK & modules (`protocol.py`, `transport.py`, `decoder.py`, `palette.py`, `video_codec.py`, `client.py`, `canvas.py`, `mcp_server.py`), utilities/streamers (`streamer.py`, `demo.py`, `bitmap.py`, `av_stream.py`, `movie.py`, `dashboard.py`, `news_feed.py`), interactive games (`game.py`, `dungeon.py`), and demos (`science.py`, `lcars.py`, `horror.py`, `haunted_basic.py`, `cyberpunk.py`).
-- **`host/rust/`:** Zero-external-dependency Rust crate linking directly to `libc64streamer.so` with 15 matching binaries (`c64-streamer`, `c64-demo`, `c64-bitmap`, `c64-canvas`, `c64-av`, `c64-movie`, `c64-lcars`, `c64-horror`, `c64-haunted-basic`, `c64-cyberpunk`, `c64-science`, `c64-dashboard`, `c64-news`, `c64-game`, `c64-dungeon`).
+- **`host/python/`:** Core SDK & modules (`protocol.py`, `transport.py`, `decoder.py`, `palette.py`, `video_codec.py`, `client.py`, `canvas.py`, `mcp_server.py`), utilities/streamers (`streamer.py`, `demo.py`, `bitmap.py`, `av_stream.py`, `movie.py`, `dashboard.py`, `news_feed.py`), interactive games (`game.py`, `dungeon.py`), and demos (`science.py`, `fire.py`, `lcars.py`, `horror.py`, `haunted_basic.py`, `cyberpunk.py`).
+- **`host/rust/`:** Zero-external-dependency Rust crate linking directly to `libc64streamer.so` with 16 matching binaries (`c64-streamer`, `c64-demo`, `c64-bitmap`, `c64-canvas`, `c64-av`, `c64-movie`, `c64-lcars`, `c64-horror`, `c64-haunted-basic`, `c64-cyberpunk`, `c64-science`, `c64-dashboard`, `c64-news`, `c64-game`, `c64-dungeon`, `c64-fire`).
 - **`scripts/`:** `verify_vice.py` (automated build + test suite), `run_vice.py` (launch Flatpak VICE), `deploy_c64.py` (FTP upload).
 - **`tools/`:** `discover_c64.py` (LAN scanner), `check_consistency.py` (cross-language checks), `test_uci_prg.py` (6502 CPU + UCI/VIC/CIA/REU simulator).
 - **`media/`:** Gitignored local `.reu` movies and source clips.
@@ -289,6 +289,7 @@ python3 -m host.python.dungeon --test
 python3 -m host.python.dashboard --test
 python3 -m host.python.science --test
 python3 -m host.python.news_feed --test
+python3 -m host.python.fire --test
 python3 tools/check_consistency.py
 python3 tools/test_uci_prg.py
 python3 -m host.python.tests.test_integration
@@ -381,6 +382,13 @@ python3 -m host.python.cyberpunk --host <C64_IP> --ntsc            # 18s skyline
 python3 -m host.python.cyberpunk --host <C64_IP> --ntsc --duration 0 --hold
 ```
 
+#### `host/python/fire.py` — DOOM-Style Cellular-Automaton Fire Effect
+Double-buffered 20×40 ordered-dither flame effect (`$3000` ↔ `$3400`, 16-level Bayer charset at `$3800`) packed via **`MEM_NIBBLE` (`0x0A`, ~408 B/frame)** with crackling fireplace SID audio and interactive controls (`Up`/`Down` heat, `Left`/`Right` wind, `Fire`/`SPACE` cycles `fire`/`plasma`/`arcane`/`venom`/`crimson`).
+```bash
+python3 -m host.python.fire --host <C64_IP> --ntsc
+python3 -m host.python.fire --host <C64_IP> --ntsc --palette plasma
+```
+
 #### `host/python/news_feed.py` — Live Conflict & World News Feed Terminal
 Polls public RSS feeds (**BBC World**, **UN Peace & Security**, **Al Jazeera**, **NYT World** — zero API key), filters conflict/war headlines (toggleable to `ALL`), and renders crisp double-buffered 5-headline pages in 320×200 hires with **manual paging by default** (`N`/`P`/Fire page, `F` toggle `WAR`/`ALL`, `R` refresh; pass `--page-seconds 12` to auto-cycle).
 ```bash
@@ -454,6 +462,7 @@ host/rust/target/release/c64-dashboard --host <C64_IP> --ntsc --border status
 host/rust/target/release/c64-news --host <C64_IP> --ntsc
 host/rust/target/release/c64-game --host <C64_IP> --ntsc
 host/rust/target/release/c64-dungeon --host <C64_IP> --ntsc
+host/rust/target/release/c64-fire --host <C64_IP> --ntsc
 ```
 
 ---

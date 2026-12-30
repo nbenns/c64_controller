@@ -66,3 +66,7 @@ path = "src/bin/c64-game.rs"
 [[bin]]
 name = "c64-dungeon"
 path = "src/bin/c64-dungeon.rs"
+
+[[bin]]
+name = "c64-fire"
+path = "src/bin/c64-fire.rs"

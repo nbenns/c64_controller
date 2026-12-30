@@ -7,7 +7,7 @@ You are assisting in building a **raster-synchronized remote demo engine** for t
 - **Host side (`host/`):**
   - `host/c/`: Portable zero-heap C99 ABI library (`libc64streamer.so`) exposing packet writers, RLE/digi codecs, and UDP transport.
   - `host/python/`: Python controllers and SDK (`C64Session`) loading `libc64streamer.so` via `ctypes`.
-  - `host/rust/`: Zero-dependency Rust crate linking directly to `libc64streamer.so` with matching host binaries (`c64-streamer`, `c64-demo`, `c64-bitmap`, `c64-canvas`, `c64-av`, `c64-movie`, `c64-lcars`, `c64-horror`, `c64-haunted-basic`, `c64-cyberpunk`, `c64-science`, `c64-dashboard`, `c64-news`, `c64-game`, `c64-dungeon`).
+  - `host/rust/`: Zero-dependency Rust crate linking directly to `libc64streamer.so` with matching host binaries (`c64-streamer`, `c64-demo`, `c64-bitmap`, `c64-canvas`, `c64-av`, `c64-movie`, `c64-lcars`, `c64-horror`, `c64-haunted-basic`, `c64-cyberpunk`, `c64-science`, `c64-dashboard`, `c64-news`, `c64-game`, `c64-dungeon`, `c64-fire`).
 
 ## Core Architecture Rules (MUST FOLLOW)
 1. **Never poll UCI inside a raster IRQ.** All Ultimate II+ Command Interface (`$DF1C`–`$DF1F`) reads/writes MUST happen in the **main loop** during spare CPU cycles outside the critical raster display window.
