@@ -382,8 +382,8 @@ python3 -m host.python.cyberpunk --host <C64_IP> --ntsc            # 18s skyline
 python3 -m host.python.cyberpunk --host <C64_IP> --ntsc --duration 0 --hold
 ```
 
-#### `host/python/fire.py` — DOOM-Style Cellular-Automaton Fire Effect
-Double-buffered 20×40 ordered-dither flame effect (`$3000` ↔ `$3400`, 16-level Bayer charset at `$3800`) packed via **`MEM_NIBBLE` (`0x0A`, ~408 B/frame)** with crackling fireplace SID audio and interactive controls (`Up`/`Down` heat, `Left`/`Right` wind, `Fire`/`SPACE` cycles `fire`/`plasma`/`arcane`/`venom`/`crimson`).
+#### `host/python/fire.py` — Neighbor-Averaged Per-Cell Fire Effect
+Classic 4-neighbor averaged demoscene fire seeding the hottest heat (`15` = white) at the bottom row and averaging upward straight into **Color RAM (`$D800`)** over solid `$A0` ROM block characters (`$D018 = $C4`) via **`MEM_NIBBLE` (`0x0A`, 412 B/frame)** — zero horizontal bands! Includes crackling fireplace SID audio and interactive controls (`Up`/`Down` heat, `Left`/`Right` wind, `Fire`/`SPACE` cycles `fire`/`plasma`/`arcane`/`venom`/`crimson`).
 ```bash
 python3 -m host.python.fire --host <C64_IP> --ntsc
 python3 -m host.python.fire --host <C64_IP> --ntsc --palette plasma
