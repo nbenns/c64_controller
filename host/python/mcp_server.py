@@ -46,6 +46,7 @@ from host.python.protocol import (
     chunk_digi_pcm,
     chunk_flip,
     chunk_mem_write,
+    chunk_ping,
     pack_u8_to_digi4,
 )
 from host.python.streamer import build_sid_registers, build_test_sprites, to_c64_screen_codes
@@ -248,11 +249,36 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "c64_ping",
-        "description": "Send a PING chunk to the C64 (flashes border $D020 when on the status screen).",
+        "description": "Send a PING chunk to the C64 (flashes border $D020 when on the status screen). Optionally request ACK_REQ (0x0C) flow-control echo.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "token": {"type": "integer", "minimum": 0, "maximum": 255, "default": 5},
+                "wait_ack": {"type": "boolean", "default": False, "description": "Append ACK_REQ (0x0C) and wait for [0xA6, token] reply"},
+                "ack_timeout": {"type": "number", "minimum": 0.05, "maximum": 5.0, "default": 0.5},
+            },
+        },
+    },
+    {
+        "name": "c64_read_input",
+        "description": "Subscribe via INPUT_SUB (0x0E) and read live C64 joystick ($DC00/$DC01) and 8x8 keyboard state via INPUT_STATE (0xB6).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "timeout": {"type": "number", "minimum": 0.05, "maximum": 30.0, "default": 1.0, "description": "Max seconds to wait for an INPUT_STATE packet"},
+                "interval": {"type": "integer", "minimum": 1, "maximum": 60, "default": 2, "description": "Minimum vblanks between upstream polls"},
+                "keep_subscribed": {"type": "boolean", "default": False, "description": "Keep INPUT_SUB active after returning (also keeps TX socket open for fw 3.16+ ACK_REQ)"},
+                "host_ip": {"type": "string", "description": "Optional override callback IPv4 address for the C64"},
+            },
+        },
+    },
+    {
+        "name": "c64_exit_engine",
+        "description": "Send EXIT (0x0F) to stop IRQs/NMI/SID/sprites, close BOTH UCI UDP sockets on the C64, warm-reset to READY., and release host port 6400.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mode": {"type": "integer", "minimum": 0, "maximum": 255, "default": 0, "description": "EXIT mode byte (0 = clean reset to READY.)"},
             },
         },
     },
@@ -485,8 +511,73 @@ def call_tool(state: C64McpState, name: str, args: dict[str, Any] | None) -> dic
     if name == "c64_ping":
         s = state.ensure_session()
         tok = int(a.get("token", 5)) & 0xFF
+        wait_ack = bool(a.get("wait_ack", False))
+        if wait_ack:
+            ack_timeout = max(0.05, min(5.0, float(a.get("ack_timeout", 0.5))))
+            t0 = time.monotonic()
+            ack_ok = s.send_chunks([chunk_ping(tok)], wait_ack=True, timeout=ack_timeout)
+            rtt_ms = round((time.monotonic() - t0) * 1000.0, 2) if ack_ok else None
+            return {
+                "sent": "PING",
+                "token": tok,
+                "wait_ack": True,
+                "ack_ok": ack_ok,
+                "rtt_ms": rtt_ms,
+                "host": state.host,
+                "dry_run": state.dry_run,
+            }
         s.ping(tok)
         return {"sent": "PING", "token": tok, "host": state.host, "dry_run": state.dry_run}
+
+    if name == "c64_read_input":
+        s = state.ensure_session()
+        timeout = max(0.05, min(30.0, float(a.get("timeout", 1.0))))
+        interval = max(1, min(60, int(a.get("interval", 2))))
+        keep_sub = bool(a.get("keep_subscribed", False))
+        host_ip = str(a["host_ip"]) if a.get("host_ip") else None
+        cb_ip = s.enable_input(host_ip=host_ip, port=state.source_port, interval=interval)
+        if state.dry_run:
+            if not keep_sub:
+                s.disable_input()
+            return {
+                "input_received": False,
+                "dry_run": True,
+                "callback_ip": cb_ip,
+                "interval": interval,
+                "keep_subscribed": keep_sub,
+            }
+        st = None
+        try:
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                st = s.poll_input()
+                if st is not None:
+                    break
+                time.sleep(0.005)
+        finally:
+            if not keep_sub:
+                s.disable_input()
+        if st is None:
+            return {"input_received": False, "callback_ip": cb_ip, "timeout": timeout, "keep_subscribed": keep_sub}
+        return {
+            "input_received": True,
+            "seq": st.seq,
+            "joy2": st.joy_directions(2),
+            "joy1": st.joy_directions(1),
+            "joy2_mask": st.joy2,
+            "joy1_mask": st.joy1,
+            "keys": st.pressed_keys(),
+            "keys_hex": st.keys.hex(),
+            "callback_ip": cb_ip,
+            "keep_subscribed": keep_sub,
+        }
+
+    if name == "c64_exit_engine":
+        s = state.ensure_session()
+        mode = int(a.get("mode", 0)) & 0xFF
+        s.exit_engine(mode)
+        state.close_session(restore=False)
+        return {"exited": True, "mode": mode, "host": state.host, "dry_run": state.dry_run}
 
     if name == "c64_disconnect":
         restore = bool(a.get("restore", True))
@@ -868,13 +959,17 @@ def run_self_tests() -> None:
     assert handle_message(state, {"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
     listed = rpc("tools/list")
     names = {t["name"] for t in listed["tools"]}
-    assert {"c64_ping", "c64_canvas_init", "c64_canvas_draw", "c64_write_text", "c64_set_copper_bars", "c64_set_sprites", "c64_play_sid_note", "c64_show_bitmap", "c64_reu_movie", "c64_speak", "c64_disconnect"} <= names
+    assert {"c64_ping", "c64_read_input", "c64_exit_engine", "c64_canvas_init", "c64_canvas_draw", "c64_write_text", "c64_set_copper_bars", "c64_set_sprites", "c64_play_sid_note", "c64_show_bitmap", "c64_reu_movie", "c64_speak", "c64_disconnect"} <= names
+    assert len(listed["tools"]) == 21, f"expected 21 MCP tools, got {len(listed['tools'])}"
 
     # Ensure configure with dry_run does not open a UDP socket until first send
     st = tool("c64_configure", {"host": "127.0.0.1", "ntsc": True, "dry_run": True})
     assert not st["connected"] and st["dry_run"] is True
 
-    tool("c64_ping", {"token": 7})
+    ping_res = tool("c64_ping", {"token": 7, "wait_ack": True})
+    assert ping_res["wait_ack"] is True and ping_res["ack_ok"] is True
+    inp_res = tool("c64_read_input", {"timeout": 0.1, "interval": 2})
+    assert inp_res["dry_run"] is True and inp_res["input_received"] is False
     tool("c64_canvas_init", {"mode": "hires", "fg": 1, "bg": 6, "present": True})
     draw_res = tool(
         "c64_canvas_draw",
@@ -908,6 +1003,11 @@ def run_self_tests() -> None:
     # Verify disconnect closes session cleanly
     disc = tool("c64_disconnect", {"restore": True})
     assert disc["disconnected"] is True and disc["restored"] is True
+    assert not tool("c64_status")["connected"]
+
+    # Verify c64_exit_engine sends EXIT (0x0F) and closes session without restoring
+    ex = tool("c64_exit_engine", {"mode": 0})
+    assert ex["exited"] is True and ex["mode"] == 0
     assert not tool("c64_status")["connected"]
     print(f"[mcp-test] Verified {len(listed['tools'])} MCP tools & stdio protocol: PASSED!")
 

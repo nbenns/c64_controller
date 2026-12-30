@@ -484,15 +484,17 @@ host/rust/target/release/c64-fire --host <C64_IP> --ntsc --res high --duration 3
 ---
 
 ## MCP Server (`host/python/mcp_server.py`)
-Zero-dependency JSON-RPC 2.0 stdio MCP server exposing **19 C64 control tools** (configured in `opencode.jsonc` under `mcp.servers.c64`; binds UDP port `6400` lazily on first send):
+Zero-dependency JSON-RPC 2.0 stdio MCP server exposing **21 C64 control tools** (configured in `opencode.jsonc` under `mcp.servers.c64`; binds UDP port `6400` lazily on first send):
 
 | Tool | Description |
 |---|---|
 | `c64_status` | Return current connection settings, sequence counter, sent packet count, and canvas state |
 | `c64_configure` | Update target C64 IP, port, NTSC/PAL timing, or `dry_run` mode |
 | `c64_discover` | Scan local `/24` subnets for Ultimate II+ FTP servers (port 21) |
-| `c64_ping` | Send a `PING` chunk (flashes border `$D020` on the status screen) |
-| `c64_disconnect` | Restore Bank 0 status screen (stopping audio/REU/overlays) and release UDP port `6400` |
+| `c64_ping` | Send a `PING` chunk (flashes border `$D020` on the status screen); optional `wait_ack: true` verifies `ACK_REQ` (`0x0C`/`0xA6`) RTT |
+| `c64_read_input` | Subscribe via `INPUT_SUB` (`0x0E`) and read live C64 joystick & 8×8 keyboard state (`INPUT_STATE` `0xB6`) |
+| `c64_exit_engine` | Send `EXIT` (`0x0F`) to close both UCI UDP sockets on the C64, warm-reset to `READY.`, and release port `6400` |
+| `c64_disconnect` | Restore Bank 0 status screen (stopping audio/REU/overlays) and release UDP port `6400` (keeps `engine.prg` running) |
 | `c64_canvas_init` | Create/reset persistent bitmap canvas (`hires` 320×200 or `koala` 160×200) |
 | `c64_canvas_draw` | Draw batch primitives (`clear`, `point`, `line`, `rect`, `circle`, `ellipse`) & flush deltas |
 | `c64_canvas_present` | Send full canvas bitmap and flip VIC-II to display it (retries `FLIP` 3×) |

@@ -10,9 +10,9 @@ A raster-synchronized remote demo engine where a modern host (**Python** or **Ru
 - **Bidirectional Input (`INPUT_SUB` `0x0E` / `INPUT_STATE` `0xB6`):** Dedicated `OPEN_UDP` TX socket (`ZP_TX_SOCK`) carrying joystick (`$DC00`/`$DC01`), full 8×8 keyboard matrix scans, and `ACK_REQ` (`0x0C`) flow-control replies on both fw `3.16+` and `3.11`.
 - **Audio & Video:** Lock-free 256 B SID ring buffer (`SID_FRAME`), 4-bit `DIGI_PCM` CIA2 Timer A NMI (1 KB ring buffer, 1,500–6,000 Hz, 8580/6581 digi-boost), atomic vblank `FLIP`, double-buffered `RASTER_LIST` & 48-sprite `SPRITE_LIST`, `MEM_RLE` / `MEM_SPARSE` / `MEM_NIBBLE` / `MEM_XOR_RLE`, and `REU_PLAY` double-buffered movies.
 - **Shared C ABI (`host/c/libc64streamer.so`):** Zero-heap C99 library loaded directly by both `host/python/` and `host/rust/`.
-- **AI Agent Integration (MCP):** Zero-dependency JSON-RPC 2.0 stdio MCP server (`host/python/mcp_server.py`) with 19 tools including canvas drawing, sprites, copper bars, SID notes, and `c64_speak` TTS.
+- **AI Agent Integration (MCP):** Zero-dependency JSON-RPC 2.0 stdio MCP server (`host/python/mcp_server.py`) with 21 tools including canvas drawing, sprites, copper bars, SID notes, `c64_speak` TTS, `c64_read_input`, and `c64_exit_engine`.
 
-See **[docs/PROGRAMS.md](docs/PROGRAMS.md)** for full CLI flags, controls, and examples for all 16 programs and all 19 MCP tools.
+See **[docs/PROGRAMS.md](docs/PROGRAMS.md)** for full CLI flags, controls, and examples for all 16 programs and all 21 MCP tools.
 
 ---
 
@@ -103,7 +103,7 @@ make run-vice   # Launch Flatpak net.sf.VICE interactively (scripts/run_vice.py 
 ---
 
 ## MCP Server Setup (OpenCode & AI Agents)
-`host/python/mcp_server.py` is a zero-dependency JSON-RPC 2.0 stdio MCP server exposing 19 tools (see [docs/PROGRAMS.md#mcp-server-hostpythonmcp_serverpy](docs/PROGRAMS.md#mcp-server-hostpythonmcp_serverpy)). Requires `make host-lib` and Python 3.10+; optionally `Pillow` (image conversion) and `ffmpeg` + `espeak-ng`/`flite` (`c64_speak`).
+`host/python/mcp_server.py` is a zero-dependency JSON-RPC 2.0 stdio MCP server exposing 21 tools (see [docs/PROGRAMS.md#mcp-server-hostpythonmcp_serverpy](docs/PROGRAMS.md#mcp-server-hostpythonmcp_serverpy)). Requires `make host-lib` and Python 3.10+; optionally `Pillow` (image conversion) and `ffmpeg` + `espeak-ng`/`flite` (`c64_speak`).
 
 Configured in **`opencode.jsonc`** (update `C64_HOST` and `C64_NTSC`):
 ```jsonc
