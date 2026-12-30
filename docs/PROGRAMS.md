@@ -21,22 +21,22 @@ All programs talk to `c64/engine.prg` over UDP port **6400** (source port must a
 
 | Program | Python Module | Rust Binary | Summary |
 |---|---|---|---|
-| Streamer / Diagnostics | `host.python.streamer` | `c64-streamer` | Low-level protocol tests, ping, copper bars, sprites, input monitor, remote `--exit` |
-| Combined Demo | `host.python.demo` | `c64-demo` | 3-voice SID chiptune + waving copper bars + double-buffered `$D016` scroller |
-| Full-Screen Bitmap | `host.python.bitmap` | `c64-bitmap` | Procedural or image-converted Koala (160×200) / Hires (320×200) streamer |
-| Drawing Canvas | `host.python.canvas` | `c64-canvas` | Bitmap drawing primitives (`point`/`line`/`rect`/`circle`/`ellipse`) + delta flush |
-| Live A/V Streamer | `host.python.av_stream` | `c64-av` | Live webcam video + mic/file 4-bit `DIGI_PCM` audio |
-| REU Movie Encoder/Player | `host.python.movie` | `c64-movie` | Offline `"C64M"` `.reu` encoder, FTP uploader & remote `REU_PLAY` controller |
-| Star Trek LCARS | `host.python.lcars` | `c64-lcars` | TNG Okudagram hires console, pulsing sprite LED pips & boot chime |
-| Haunted CRT Horror | `host.python.horror` | `c64-horror` | Calm/screaming skull animation, eye sprite & SID drone/shriek |
-| Haunted BASIC V2 | `host.python.haunted_basic` | `c64-haunted-basic` | Possessed BASIC typing sequence + `espeak-ng` whispered `DIGI_PCM` |
-| Cyberpunk 2084 | `host.python.cyberpunk` | `c64-cyberpunk` | NEO-TOKYO skyline, flying spinner sprite & dark-synthwave SID |
-| Science & Math | `host.python.science` | `c64-science` | 60 fps sprite visualizers: Lissajous, Lorenz, Bohr atom & Keplerian solar system |
-| Desk Dashboard | `host.python.dashboard` | `c64-dashboard` | Cell-diffed system, GPU, Podman, net, weather, Git/CI dashboard + spoken alerts |
-| News Feed Terminal | `host.python.news_feed` | `c64-news` | Live paginated RSS conflict & world news terminal (BBC/UN/Al Jazeera/NYT) |
-| Gravity Siege | `host.python.game` | `c64-game` | 60 fps N-body arcade shooter with 11 sprites, HUD & AI autopilot |
-| Crypt of Ether | `host.python.dungeon` | `c64-dungeon` | 2-player 4×4 dungeon crawler (C64 P1 + Web CRT or 2nd C64 P2) |
-| Denthor #19 Fire | `host.python.fire` | `c64-fire` | Real-time flame effect (`--res low` 40×25 or `--res high` 80×50 shade) |
+| [Streamer / Diagnostics](#1-streamerpy--c64-streamer) | `host.python.streamer` | `c64-streamer` | Low-level protocol tests, ping, copper bars, sprites, input monitor, remote `--exit` |
+| [Combined Demo](#2-demopy--c64-demo) | `host.python.demo` | `c64-demo` | 3-voice SID chiptune + waving copper bars + double-buffered `$D016` scroller |
+| [Full-Screen Bitmap](#3-bitmappy--c64-bitmap) | `host.python.bitmap` | `c64-bitmap` | Procedural or image-converted Koala (160×200) / Hires (320×200) streamer |
+| [Drawing Canvas](#4-canvaspy--c64-canvas) | `host.python.canvas` | `c64-canvas` | Bitmap drawing primitives (`point`/`line`/`rect`/`circle`/`ellipse`) + delta flush |
+| [Live A/V Streamer](#5-av_streampy--c64-av) | `host.python.av_stream` | `c64-av` | Live webcam video + mic/file 4-bit `DIGI_PCM` audio |
+| [REU Movie Encoder/Player](#6-moviepy--c64-movie) | `host.python.movie` | `c64-movie` | Offline `"C64M"` `.reu` encoder, FTP uploader & remote `REU_PLAY` controller |
+| [Star Trek LCARS](#7-lcarspy--c64-lcars) | `host.python.lcars` | `c64-lcars` | TNG Okudagram hires console, pulsing sprite LED pips & boot chime |
+| [Haunted CRT Horror](#8-horrorpy--c64-horror) | `host.python.horror` | `c64-horror` | Calm/screaming skull animation, eye sprite & SID drone/shriek |
+| [Haunted BASIC V2](#9-haunted_basicpy--c64-haunted-basic) | `host.python.haunted_basic` | `c64-haunted-basic` | Possessed BASIC typing sequence + `espeak-ng` whispered `DIGI_PCM` |
+| [Cyberpunk 2084](#10-cyberpunkpy--c64-cyberpunk) | `host.python.cyberpunk` | `c64-cyberpunk` | NEO-TOKYO skyline, flying spinner sprite & dark-synthwave SID |
+| [Science & Math](#11-sciencepy--c64-science) | `host.python.science` | `c64-science` | 60 fps sprite visualizers: Lissajous, Lorenz, Bohr atom & Keplerian solar system |
+| [Desk Dashboard](#12-dashboardpy--c64-dashboard) | `host.python.dashboard` | `c64-dashboard` | Cell-diffed system, GPU, Podman, net, weather, Git/CI dashboard + spoken alerts |
+| [News Feed Terminal](#13-news_feedpy--c64-news) | `host.python.news_feed` | `c64-news` | Live paginated RSS conflict & world news terminal (BBC/UN/Al Jazeera/NYT) |
+| [Gravity Siege](#14-gamepy--c64-game) | `host.python.game` | `c64-game` | 60 fps N-body arcade shooter with 11 sprites, HUD & AI autopilot |
+| [Crypt of Ether](#15-dungeonpy--c64-dungeon) | `host.python.dungeon` | `c64-dungeon` | 2-player 4×4 dungeon crawler (C64 P1 + Web CRT or 2nd C64 P2) |
+| [Denthor #19 Fire](#16-firepy--c64-fire) | `host.python.fire` | `c64-fire` | Real-time flame effect (`--res low` 40×25 or `--res high` 80×50 shade) |
 
 > **Common defaults:** Unless noted otherwise, `--host` defaults to the target C64 IP (pass your C64's IP explicitly, e.g., `--host <C64_IP>`), `--port` defaults to `6400`, `--source-port` defaults to `6400`, and timing defaults to **PAL (50 Hz)** unless `--ntsc` (**60 Hz**) is passed. All Python modules support `--test` for offline self-tests.
 
