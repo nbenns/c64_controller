@@ -610,6 +610,26 @@ def generate_test_video(mode: str, frame: int) -> bytes:
                 off = (y * w + x) * 3
                 buf[off : off + 3] = (r, g, b)
         return bytes(buf)
+    if mode == "hires-color":
+        w, h = 320, 200
+        bx = 160 + 95 * math.sin(frame * 0.25)
+        by = 100 + 55 * math.cos(frame * 0.19)
+        buf = bytearray(w * h * 3)
+        for y in range(0, h, 2):
+            dy = y - by
+            for x in range(0, w, 2):
+                dx = x - bx
+                if dx * dx + dy * dy < 1600:
+                    rgb = (240, 220, 80)  # bright yellow orb
+                else:
+                    r = int(127 + 110 * math.sin(x * 0.03 + frame * 0.2))
+                    g = int(127 + 110 * math.sin(y * 0.05 - frame * 0.15))
+                    b = int(127 + 110 * math.cos((x + y) * 0.025 + frame * 0.1))
+                    rgb = (r, g, b)
+                off = (y * w + x) * 3
+                buf[off : off + 6] = rgb * 2
+                buf[off + w * 3 : off + w * 3 + 6] = rgb * 2
+        return bytes(buf)
     # hires 320x200
     w, h = 320, 200
     bx = 160 + 100 * math.sin(frame * 0.25)

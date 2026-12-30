@@ -61,6 +61,136 @@ def nearest_c64(rgb: tuple[int, int, int], allowed: list[int] | None = None) -> 
     return best_idx
 
 
+def encode_hires_color_frame(
+    rgb_320x200: bytes,
+    prev_bitmap: bytes | None = None,
+    prev_screen: bytes | None = None,
+    cell_diff_bits: int = 6,
+    style: str = "clean",
+    interlace_parity: int | None = None,
+    brightness: float = 1.0,
+) -> tuple[bytes, bytes]:
+    """Encode 320x200 RGB24 -> (bitmap_8000b, screen_1000b) true 16-color C64 hires.
+
+    Each 8x8 cell chooses its 2 dominant C64 colors (fg=brighter, bg=darker) using a
+    fast 4-bit/channel LUT, keeping Bank 1 ($4000/$6000) compatible with engine.prg.
+    """
+    if len(rgb_320x200) != 320 * 200 * 3:
+        raise ValueError(f"Expected 192000 bytes (320x200 RGB24), got {len(rgb_320x200)}")
+    if brightness != 1.0:
+        rgb_320x200 = bytes(min(255, max(0, int(v * brightness))) for v in rgb_320x200)
+
+    lut = _get_rgb4_lut()
+    luma_tbl = _C64_LUMA
+    use_prev = (
+        prev_bitmap is not None
+        and prev_screen is not None
+        and len(prev_bitmap) == 8000
+        and len(prev_screen) == 1000
+        and cell_diff_bits > 0
+    )
+
+    out_bmp = bytearray(8000)
+    out_scr = bytearray(1000)
+    sample_pts = ((0, 0), (3, 0), (6, 1), (1, 2), (5, 3), (2, 5), (6, 5), (0, 7), (4, 7))
+
+    for cy in range(25):
+        for cx in range(40):
+            cell = cy * 40 + cx
+            base = cell * 8
+            x0 = cx * 8
+            y0 = cy * 8
+
+            # Fast 9-point palette histogram for dominant fg/bg pair
+            counts: dict[int, int] = {}
+            for sx, sy in sample_pts:
+                off = ((y0 + sy) * 320 + x0 + sx) * 3
+                c = lut[((rgb_320x200[off] & 0xF0) << 4) | (rgb_320x200[off + 1] & 0xF0) | (rgb_320x200[off + 2] >> 4)]
+                counts[c] = counts.get(c, 0) + 1
+            ranked = sorted(counts.items(), key=lambda kv: kv[1], reverse=True)
+            c0 = ranked[0][0]
+            if len(ranked) == 1:
+                # Single flat color: pair with black so uniform cells stay crisp
+                c_bg, c_fg = 0, c0
+                single = True
+            else:
+                c1 = ranked[1][0]
+                if luma_tbl[c0] >= luma_tbl[c1]:
+                    c_fg, c_bg = c0, c1
+                else:
+                    c_fg, c_bg = c1, c0
+                single = False
+
+            out_scr[cell] = (c_fg << 4) | c_bg
+            fg_l = luma_tbl[c_fg]
+            bg_l = luma_tbl[c_bg]
+            mid_l = (fg_l + bg_l) >> 1
+            diff_bits = 0
+
+            if single:
+                fill_b = 0xFF if c_fg != 0 else 0x00
+                for py in range(8):
+                    out_bmp[base + py] = fill_b
+                if use_prev and out_scr[cell] == prev_screen[cell]:
+                    for py in range(8):
+                        diff_bits += (fill_b ^ prev_bitmap[base + py]).bit_count()
+                    if diff_bits < cell_diff_bits:
+                        out_bmp[base : base + 8] = prev_bitmap[base : base + 8]
+                continue
+
+            span_l = max(1, fg_l - bg_l)
+            if style == "wide":
+                for py in range(0, 8, 2):
+                    row_off = (y0 + py) * 960 + x0 * 3
+                    byte = 0
+                    for px in range(0, 8, 2):
+                        off = row_off + px * 3
+                        lum = (rgb_320x200[off] * 77 + rgb_320x200[off + 1] * 150 + rgb_320x200[off + 2] * 29) >> 8
+                        if lum >= mid_l:
+                            byte |= 0xC0 >> px
+                    out_bmp[base + py] = byte
+                    out_bmp[base + py + 1] = byte
+                    if use_prev:
+                        diff_bits += (byte ^ prev_bitmap[base + py]).bit_count() * 2
+            elif style == "dither":
+                for py in range(8):
+                    if use_prev and interlace_parity is not None and (py & 1) != interlace_parity and out_scr[cell] == prev_screen[cell]:
+                        out_bmp[base + py] = prev_bitmap[base + py]
+                        continue
+                    row_off = (y0 + py) * 960 + x0 * 3
+                    bayer_row = BAYER_4X4[py & 3]
+                    byte = 0
+                    for px in range(8):
+                        off = row_off + px * 3
+                        lum = (rgb_320x200[off] * 77 + rgb_320x200[off + 1] * 150 + rgb_320x200[off + 2] * 29) >> 8
+                        t = ((lum - bg_l) * 255) // span_l
+                        if t > bayer_row[px & 3]:
+                            byte |= 0x80 >> px
+                    out_bmp[base + py] = byte
+                    if use_prev:
+                        diff_bits += (byte ^ prev_bitmap[base + py]).bit_count()
+            else:  # clean
+                for py in range(8):
+                    if use_prev and interlace_parity is not None and (py & 1) != interlace_parity and out_scr[cell] == prev_screen[cell]:
+                        out_bmp[base + py] = prev_bitmap[base + py]
+                        continue
+                    row_off = (y0 + py) * 960 + x0 * 3
+                    byte = 0
+                    for px in range(8):
+                        off = row_off + px * 3
+                        lum = (rgb_320x200[off] * 77 + rgb_320x200[off + 1] * 150 + rgb_320x200[off + 2] * 29) >> 8
+                        if lum >= mid_l:
+                            byte |= 0x80 >> px
+                    out_bmp[base + py] = byte
+                    if use_prev:
+                        diff_bits += (byte ^ prev_bitmap[base + py]).bit_count()
+
+            if use_prev and out_scr[cell] == prev_screen[cell] and diff_bits < cell_diff_bits:
+                out_bmp[base : base + 8] = prev_bitmap[base : base + 8]
+
+    return bytes(out_bmp), bytes(out_scr)
+
+
 def load_koala(path: str) -> C64BitmapFrame:
     """Load a native Koala Painter (.kla / .koa) file (10003 B with load addr or 10001 B raw)."""
     with open(path, "rb") as f:
@@ -189,6 +319,27 @@ def convert_image_to_c64(path_or_img, mode: str = "koala", dither: bool = True) 
     )
 
 
+_RGB4_TO_C64: tuple[int, ...] | None = None
+
+
+def _get_rgb4_lut() -> tuple[int, ...]:
+    """Lazy 4096-entry (4-bit/channel) RGB -> nearest C64 color lookup table."""
+    global _RGB4_TO_C64
+    if _RGB4_TO_C64 is None:
+        all_c = list(range(16))
+        lut = [
+            nearest_c64((r * 17, g * 17, b * 17), all_c)
+            for r in range(16)
+            for g in range(16)
+            for b in range(16)
+        ]
+        _RGB4_TO_C64 = tuple(lut)
+    return _RGB4_TO_C64
+
+
+_C64_LUMA = tuple(int(0.299 * r + 0.587 * g + 0.114 * b) for r, g, b in C64_PALETTE)
+
+
 def encode_hires_frame(
     gray_320x200: bytes,
     prev_bitmap: bytes | None = None,
@@ -198,17 +349,21 @@ def encode_hires_frame(
     thresh_state: list[float] | None = None,
     deadband: int = 12,
     interlace_parity: int | None = None,
+    brightness: float = 1.0,
 ) -> bytes:
     """Encode 320x200 grayscale bytes -> 8000-byte C64 hires bitmap."""
     if len(gray_320x200) != 320 * 200:
         raise ValueError(f"Expected 64000 bytes (320x200), got {len(gray_320x200)}")
+    if brightness != 1.0:
+        gray_320x200 = bytes(min(255, max(0, int(v * brightness))) for v in gray_320x200)
     use_prev = prev_bitmap is not None and len(prev_bitmap) == 8000 and cell_diff_bits > 0
 
     if style in ("clean", "wide"):
         if threshold < 0:
-            lo = min(gray_320x200[::16])
-            hi = max(gray_320x200[::16])
-            raw_t = float((lo + hi) // 2) if hi > lo + 12 else 128.0
+            # Use 45th percentile instead of (min+max)//2 so a single lamp/window
+            # cannot crush indoor faces and shadows straight to pure black!
+            samples = sorted(gray_320x200[::16])
+            raw_t = float(samples[int(len(samples) * 0.45)])
             if thresh_state is not None:
                 thresh_state[0] = raw_t if thresh_state[0] < 0 else (thresh_state[0] * 0.90 + raw_t * 0.10)
                 t = int(thresh_state[0])

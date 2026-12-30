@@ -166,8 +166,9 @@ host/rust/target/release/c64-av --host <C64_IP> --ntsc --device /dev/video0
 | `--port` | `6400` | Target UDP port |
 | `--source-port` | `6400` | Local UDP source port *(Python)* |
 | `--ntsc` | off | NTSC timing (3,576 Hz digi); default PAL (3,445 Hz) |
-| `--mode` | `shade` | Video mode: `shade` (80×50 4-level), `quarter` (80×50 1-bit), `color` (40×25), `hires` (320×200) *(Python)* |
+| `--mode` | `shade` | Video mode: `shade` (80×50 4-level), `quarter` (80×50 1-bit), `color` (40×25), `hires` (320×200 mono), `hires-color` (320×200 16-color per-cell fg/bg) *(Python)* |
 | `--hires-style` | `clean` | Hires style: `clean` (fast crisp), `wide` (160×100 2×2), `dither` (Bayer) *(Python)* |
+| `--brightness` | `1.0` | Luma brightness multiplier for `hires` / `hires-color` (e.g. `1.25` lifts shadows) *(Python)* |
 | `--no-xor` | off | Stateless cell-aligned updates in `hires` (no XOR ghosting) *(Python)* |
 | `--interlace` | off | Alternate even/odd scanlines in `hires` (~2× smaller deltas) *(Python)* |
 | `--pkt-delay-us` | `85` | Per-byte pacing delay in microseconds *(Python)* |

@@ -16,7 +16,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from host.python.decoder import apply_chunk_to_ram, apply_packets_to_ram
-from host.python.palette import encode_hires_frame
+from host.python.palette import encode_hires_color_frame, encode_hires_frame
 from host.python.protocol import (
     DIGI_RATE_NTSC, DIGI_RATE_PAL, MAX_UCI_PACKET_BYTES, SID_CLOCK_NTSC,
     SID_CLOCK_PAL, build_packet, chunk_ack_req, chunk_digi_pcm, chunk_mem_auto,
@@ -24,7 +24,7 @@ from host.python.protocol import (
 )
 from host.python.transport import UdpClient
 from host.python.video_codec import (
-    COLOR_RAM_ADDR, HIRES_BMP_ADDR, QUARTER_SCR_ADDR, build_cleanup_packet,
+    COLOR_RAM_ADDR, HIRES_BMP_ADDR, HIRES_SCR_ADDR, QUARTER_SCR_ADDR, build_cleanup_packet,
     build_delta_chunks, build_delta_packets, build_digi_rate_chunk,
     build_hires_cell_chunks, build_quarter_charset, build_shade_charset,
     build_video_init_packets, build_xor_rle_chunks, encode_color_frame,
@@ -33,7 +33,14 @@ from host.python.video_codec import (
 )
 
 def _start_ffmpeg_video(device: str, mode: str, fps: int, mirror: bool) -> subprocess.Popen:
-    w, h, pix = (80, 50, "gray") if mode in ("quarter", "shade") else (40, 25, "rgb24") if mode == "color" else (320, 200, "gray")
+    if mode in ("quarter", "shade"):
+        w, h, pix = 80, 50, "gray"
+    elif mode == "color":
+        w, h, pix = 40, 25, "rgb24"
+    elif mode == "hires-color":
+        w, h, pix = 320, 200, "rgb24"
+    else:
+        w, h, pix = 320, 200, "gray"
     vf = f"scale={w}:{h},fps={fps}"
     if mirror:
         vf = f"hflip,{vf}"
@@ -209,6 +216,28 @@ def run_self_tests() -> None:
             assert hi1[cell * 8 + py] == hi0[cell * 8 + py], "interlace modified odd scanline on even parity"
     print("[av-test]   hires[interlace]: even/odd row preservation PASSED")
 
+    # Verify p45 auto-threshold resists bright-spot outliers (doesn't crush indoor midtones to black)
+    dim_room = bytearray([65] * (320 * 200))
+    for i in range(0, 6400, 1):  # bright lamp corner (10% of frame)
+        dim_room[i] = 250
+    for i in range(10000, 32000, 3):  # slightly brighter face region
+        dim_room[i] = 95
+    dim_bmp = encode_hires_frame(bytes(dim_room), style="clean")
+    lit_px = sum(b.bit_count() for b in dim_bmp)
+    assert lit_px >= 13730, f"hires auto-threshold crushed dim room face to black ({lit_px} lit px)"
+    print(f"[av-test]   hires[auto-thresh]: bright-spot indoor frame kept {lit_px}/64000 px lit PASSED")
+
+    # Verify hires-color (320x200 16-color per-cell fg/bg) round-trip
+    hc_raw0 = generate_test_video("hires-color", 0)
+    hc_raw1 = generate_test_video("hires-color", 1)
+    hc_b0, hc_s0 = encode_hires_color_frame(hc_raw0, style="clean")
+    hc_b1, hc_s1 = encode_hires_color_frame(hc_raw1, hc_b0, hc_s0, style="clean")
+    assert len(hc_b0) == 8000 and len(hc_s0) == 1000
+    assert len(set(hc_s0)) > 2, "hires-color should produce multiple fg/bg color pairs"
+    sc_chunks, sc_eff, _, _ = build_delta_chunks(HIRES_SCR_ADDR, hc_s1, hc_s0, max_bytes=1200)
+    assert sc_eff == hc_s1
+    print(f"[av-test]   hires-color: {len(set(hc_s0))} unique attr pairs, attr_delta={sum(len(c) for c in sc_chunks)}B PASSED")
+
     # Verify sparse delta wins over span encoding when only a few scattered bytes change
     base_buf = bytes(1000)
     mut = bytearray(base_buf)
@@ -242,10 +271,12 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=6400, help="Target UDP port on C64")
     parser.add_argument("--source-port", type=int, default=6400, help="Local UDP source port (6400)")
     parser.add_argument("--ntsc", action="store_true", help="NTSC timing (3576 Hz digi); default PAL (3445 Hz)")
-    parser.add_argument("--mode", choices=["shade", "quarter", "color", "hires"], default="shade",
+    parser.add_argument("--mode", choices=["shade", "quarter", "color", "hires", "hires-color"], default="shade",
                         help="Video mode (default: shade 80x50 4-level grayscale)")
     parser.add_argument("--hires-style", choices=["clean", "wide", "dither"], default="clean",
                         help="Hires encoding style: clean (fast crisp), wide (160x100 2x2), dither (Bayer)")
+    parser.add_argument("--brightness", type=float, default=1.0,
+                        help="Luma brightness multiplier for hires / hires-color (e.g. 1.25 lifts shadows; default: 1.0)")
     parser.add_argument("--no-xor", action="store_true",
                         help="Use stateless cell-aligned updates in hires mode (immune to XOR ghosting)")
     parser.add_argument("--interlace", action="store_true",
@@ -257,7 +288,7 @@ def main() -> None:
     parser.add_argument("--color", type=int, default=1, help="Tint color for quarter/hires (default: 1 white, 13 green)")
     parser.add_argument("--device", default="/dev/video0", help="V4L2 camera device (default: /dev/video0)")
     parser.add_argument("--fps", type=int, default=0, help="Target video fps (default: 10 quarter/color, 4 hires)")
-    parser.add_argument("--threshold", type=int, default=-1, help="Fixed luma threshold for quarter mode (-1 = auto)")
+    parser.add_argument("--threshold", type=int, default=-1, help="Fixed luma threshold for quarter/hires mode (-1 = auto)")
     parser.add_argument("--no-mirror", action="store_true", help="Disable horizontal mirror on webcam")
     parser.add_argument("--no-audio", action="store_true", help="Disable audio streaming")
     parser.add_argument("--audio-rate", type=int, default=3000,
@@ -306,7 +337,14 @@ def main() -> None:
 
     # Start capture pipelines
     if not args.test_pattern:
-        v_bytes = 80 * 50 if args.mode in ("shade", "quarter") else 40 * 25 * 3 if args.mode == "color" else 320 * 200
+        if args.mode in ("shade", "quarter"):
+            v_bytes = 80 * 50
+        elif args.mode == "color":
+            v_bytes = 40 * 25 * 3
+        elif args.mode == "hires-color":
+            v_bytes = 320 * 200 * 3
+        else:
+            v_bytes = 320 * 200
         vid_proc = _start_ffmpeg_video(args.device, args.mode, target_fps, mirror=not args.no_mirror)
         threading.Thread(target=_reader_thread, args=(vid_proc, v_bytes, vid_q, stop_evt, True), daemon=True).start()
 
@@ -334,6 +372,7 @@ def main() -> None:
 
         tone_state = [0.0, 0]
         prev_encoded: bytes | None = None
+        prev_screen: bytes | None = None
         start_time = time.monotonic()
         next_audio_t = start_time
         next_video_t = start_time
@@ -445,12 +484,33 @@ def main() -> None:
                         vid_chunks, prev_encoded, sp_cnt, sn_cnt = build_delta_chunks(
                             base_addr, encoded, prev_encoded, max_bytes=max_vid_bytes, is_nibble=True
                         )
+                    elif args.mode == "hires-color":
+                        parity = (frame & 1) if (args.interlace and prev_encoded is not None) else None
+                        encoded, scr_attr = encode_hires_color_frame(
+                            raw_v, prev_encoded, prev_screen, style=args.hires_style,
+                            interlace_parity=parity, brightness=args.brightness,
+                        )
+                        attr_chunks, prev_screen, sp_a, sn_a = build_delta_chunks(
+                            HIRES_SCR_ADDR, scr_attr, prev_screen, max_bytes=450
+                        )
+                        bmp_budget = max(400, max_vid_bytes - sum(len(c) for c in attr_chunks))
+                        if prev_encoded is None or args.no_xor:
+                            bmp_chunks, prev_encoded, sp_cnt, sn_cnt = build_hires_cell_chunks(
+                                base_addr, encoded, prev_encoded, max_bytes=bmp_budget
+                            )
+                        else:
+                            bmp_chunks, prev_encoded, sp_cnt, sn_cnt = build_xor_rle_chunks(
+                                base_addr, encoded, prev_encoded, max_bytes=bmp_budget
+                            )
+                        vid_chunks = attr_chunks + bmp_chunks
+                        sp_cnt += sp_a
+                        sn_cnt += sn_a
                     else:
                         parity = (frame & 1) if (args.interlace and prev_encoded is not None) else None
                         encoded = encode_hires_frame(
                             raw_v, prev_encoded, style=args.hires_style,
                             threshold=args.threshold, thresh_state=thresh_state,
-                            interlace_parity=parity,
+                            interlace_parity=parity, brightness=args.brightness,
                         )
                         if prev_encoded is None or args.no_xor:
                             vid_chunks, prev_encoded, sp_cnt, sn_cnt = build_hires_cell_chunks(
