@@ -15,12 +15,13 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
+from host.python.bitmap import build_bitmap_packets
 from host.python.decoder import apply_chunk_to_ram, apply_packets_to_ram
-from host.python.palette import encode_hires_color_frame, encode_hires_frame
+from host.python.palette import C64BitmapFrame, encode_hires_color_frame, encode_hires_frame
 from host.python.protocol import (
     DIGI_RATE_NTSC, DIGI_RATE_PAL, MAX_UCI_PACKET_BYTES, SID_CLOCK_NTSC,
-    SID_CLOCK_PAL, build_packet, chunk_ack_req, chunk_digi_pcm, chunk_mem_auto,
-    pack_u8_to_digi4,
+    SID_CLOCK_PAL, build_packet, chunk_ack_req, chunk_digi_pcm,
+    chunk_input_sub, chunk_mem_auto, pack_u8_to_digi4,
 )
 from host.python.transport import UdpClient
 from host.python.video_codec import (
@@ -238,6 +239,14 @@ def run_self_tests() -> None:
     assert sc_eff == hc_s1
     print(f"[av-test]   hires-color: {len(set(hc_s0))} unique attr pairs, attr_delta={sum(len(c) for c in sc_chunks)}B PASSED")
 
+    # Verify full-frame double-buffered hires-color packetization alternates Bank 1 <-> Bank 2
+    ff_frame = C64BitmapFrame(mode="hires", bitmap=hc_b0, screen=hc_s0, color_ram=None, bg_color=0)
+    ff_p1, _ = build_bitmap_packets(ff_frame, bank_idx=0, start_seq=0, clear_overlays=False)
+    ff_p2, _ = build_bitmap_packets(ff_frame, bank_idx=1, start_seq=10, clear_overlays=False)
+    assert ff_p1[-1][-5] == 0x04 and ff_p1[-1][-4] == 1  # FLIP to Bank 1
+    assert ff_p2[-1][-5] == 0x04 and ff_p2[-1][-4] == 2  # FLIP to Bank 2
+    print(f"[av-test]   full-frame[hires-color]: Bank1={len(ff_p1)}pkts Bank2={len(ff_p2)}pkts PASSED")
+
     # Verify sparse delta wins over span encoding when only a few scattered bytes change
     base_buf = bytes(1000)
     mut = bytearray(base_buf)
@@ -279,6 +288,8 @@ def main() -> None:
                         help="Luma brightness multiplier for hires / hires-color (e.g. 1.25 lifts shadows; default: 1.0)")
     parser.add_argument("--no-xor", action="store_true",
                         help="Use stateless cell-aligned updates in hires mode (immune to XOR ghosting)")
+    parser.add_argument("--full-frame", action="store_true",
+                        help="Send complete full frame every time (no deltas/XOR; double-buffered Bank 1<->2 for hires/hires-color)")
     parser.add_argument("--interlace", action="store_true",
                         help="Alternate even/odd scanlines in hires mode (~2x smaller deltas)")
     parser.add_argument("--pkt-delay-us", type=int, default=85,
@@ -319,7 +330,12 @@ def main() -> None:
 
     sample_rate = args.audio_rate if args.audio_rate > 0 else (DIGI_RATE_NTSC if args.ntsc else DIGI_RATE_PAL)
     rate_chunk = build_digi_rate_chunk(sample_rate, args.ntsc)
-    target_fps = args.fps if args.fps > 0 else (15 if args.mode in ("shade", "quarter", "color") else 6)
+    if args.fps > 0:
+        target_fps = args.fps
+    elif args.full_frame:
+        target_fps = 8 if args.mode in ("shade", "quarter", "color") else 2
+    else:
+        target_fps = 15 if args.mode in ("shade", "quarter", "color") else 6
     video_dt = 1.0 / target_fps
     base_addr = QUARTER_SCR_ADDR if args.mode in ("shade", "quarter") else COLOR_RAM_ADDR if args.mode == "color" else HIRES_BMP_ADDR
     max_vid_bytes = 1200 if args.mode in ("shade", "quarter", "color") else 1400
@@ -359,7 +375,8 @@ def main() -> None:
 
     seq = 0
     region = "NTSC" if args.ntsc else "PAL"
-    print(f"[av] Streaming mode={args.mode} ({target_fps} fps, sparse+RLE deltas) + "
+    kind = "full-frame double-buffered" if args.full_frame else "sparse+RLE deltas"
+    print(f"[av] Streaming mode={args.mode} ({target_fps} fps, {kind}) + "
           f"{'no audio' if args.no_audio else f'{sample_rate} Hz 4-bit digi'} -> {target[0]}:{target[1]} ({region})")
     print("[av] Press Ctrl+C to stop.")
 
@@ -373,6 +390,8 @@ def main() -> None:
         tone_state = [0.0, 0]
         prev_encoded: bytes | None = None
         prev_screen: bytes | None = None
+        full_bank_idx = 0
+        opened_tx_sock = False
         start_time = time.monotonic()
         next_audio_t = start_time
         next_video_t = start_time
@@ -392,6 +411,11 @@ def main() -> None:
         ack_waiting: int | None = None
         ack_deadline = 0.0
         if not args.no_ack:
+            # Open dedicated TX socket (ZP_TX_SOCK) so Ultimate II+ fw 3.16+ can send ACK_REQ replies
+            sock.sendto(build_packet(seq, [chunk_input_sub(client.local_ip_for_target(), port=args.port, interval=255)]), target)
+            seq = (seq + 1) & 0xFF
+            opened_tx_sock = True
+            time.sleep(0.03)
             probe_tok = 1
             sock.sendto(build_packet(seq, [chunk_ack_req(probe_tok)]), target)
             seq = (seq + 1) & 0xFF
@@ -457,8 +481,9 @@ def main() -> None:
                 if next_audio_t < now - 0.15:
                     next_audio_t = now
 
-            # Gather video delta chunks (gated on ACK when active so C64 never drops frames)
+            # Gather video delta chunks OR full-frame refresh (gated on ACK when active so C64 never drops frames)
             vid_chunks: list[bytes] = []
+            full_pkts: list[bytes] | None = None
             if now >= next_video_t and ack_waiting is None:
                 raw_v = None
                 if args.test_pattern:
@@ -469,20 +494,41 @@ def main() -> None:
                     except queue.Empty:
                         pass
                 if raw_v is not None:
-                    if args.mode == "shade":
-                        encoded = encode_shade_frame(raw_v, prev_encoded)
+                    sp_cnt = sn_cnt = 0
+                    if args.full_frame and args.mode in ("hires", "hires-color"):
+                        # Full stateless double-buffered keyframe into hidden VIC bank (1 <-> 2), atomic FLIP!
+                        if args.mode == "hires-color":
+                            ff_bmp, ff_scr = encode_hires_color_frame(
+                                raw_v, style=args.hires_style, brightness=args.brightness, cell_diff_bits=0,
+                            )
+                        else:
+                            ff_bmp = encode_hires_frame(
+                                raw_v, style=args.hires_style, threshold=args.threshold,
+                                thresh_state=thresh_state, brightness=args.brightness, cell_diff_bits=0,
+                            )
+                            tint = args.color & 0x0F
+                            ff_scr = bytes([(tint << 4) | 0x00]) * 1000
+                        full_bank_idx ^= 1
+                        ff_obj = C64BitmapFrame(mode="hires", bitmap=ff_bmp, screen=ff_scr, color_ram=None, bg_color=0)
+                        full_pkts, seq = build_bitmap_packets(ff_obj, bank_idx=full_bank_idx, start_seq=seq, clear_overlays=False)
+                        sn_cnt = len(full_pkts)
+                    elif args.mode == "shade":
+                        encoded = encode_shade_frame(raw_v, None if args.full_frame else prev_encoded)
                         vid_chunks, prev_encoded, sp_cnt, sn_cnt = build_delta_chunks(
-                            base_addr, encoded, prev_encoded, max_bytes=max_vid_bytes
+                            base_addr, encoded, None if args.full_frame else prev_encoded,
+                            max_bytes=2000 if args.full_frame else max_vid_bytes,
                         )
                     elif args.mode == "quarter":
-                        encoded = encode_quarter_frame(raw_v, args.threshold, prev_encoded, thresh_state)
+                        encoded = encode_quarter_frame(raw_v, args.threshold, None if args.full_frame else prev_encoded, thresh_state)
                         vid_chunks, prev_encoded, sp_cnt, sn_cnt = build_delta_chunks(
-                            base_addr, encoded, prev_encoded, max_bytes=max_vid_bytes, is_nibble=True
+                            base_addr, encoded, None if args.full_frame else prev_encoded,
+                            max_bytes=2000 if args.full_frame else max_vid_bytes, is_nibble=True,
                         )
                     elif args.mode == "color":
-                        encoded = encode_color_frame(raw_v, prev_encoded)
+                        encoded = encode_color_frame(raw_v, None if args.full_frame else prev_encoded)
                         vid_chunks, prev_encoded, sp_cnt, sn_cnt = build_delta_chunks(
-                            base_addr, encoded, prev_encoded, max_bytes=max_vid_bytes, is_nibble=True
+                            base_addr, encoded, None if args.full_frame else prev_encoded,
+                            max_bytes=2000 if args.full_frame else max_vid_bytes, is_nibble=True,
                         )
                     elif args.mode == "hires-color":
                         parity = (frame & 1) if (args.interlace and prev_encoded is not None) else None
@@ -531,8 +577,45 @@ def main() -> None:
                     frame += 1
                 next_video_t = now + video_dt
 
+            # Full double-buffered hires / hires-color frame (paced packet-by-packet with ACK_REQ when active)
+            if full_pkts is not None:
+                us_per_byte = args.pkt_delay_us * (1e-6)
+                if aud_chunk is not None:
+                    sock.sendto(build_packet(seq, [aud_chunk]), target)
+                    seq = (seq + 1) & 0xFF
+                    time.sleep(0.008)
+                for idx_p, p in enumerate(full_pkts):
+                    if ack_active and idx_p + 1 == len(full_pkts):
+                        # Last packet includes FLIP; send standalone ACK right after
+                        sock.sendto(p, target)
+                        time.sleep(0.012)
+                        sock.sendto(build_packet(seq, [chunk_ack_req(ack_tok)]), target)
+                        seq = (seq + 1) & 0xFF
+                        ack_waiting = ack_tok
+                        ack_deadline = time.monotonic() + 0.35
+                        ack_tok = (ack_tok + 1) & 0xFF
+                    elif ack_active:
+                        tok = ack_tok
+                        ack_tok = (ack_tok + 1) & 0xFF
+                        # Pace multi-packet full frame using real ACK_REQ feedback (wait up to 120 ms/pkt)
+                        sock.sendto(p, target)
+                        time.sleep(0.005)
+                        sock.sendto(build_packet(seq, [chunk_ack_req(tok)]), target)
+                        seq = (seq + 1) & 0xFF
+                        w_end = time.monotonic() + 0.15
+                        while time.monotonic() < w_end:
+                            _, got_t = client.poll_replies()
+                            target = client.target
+                            if got_t == tok:
+                                break
+                            time.sleep(0.003)
+                    else:
+                        sock.sendto(p, target)
+                        time.sleep(max(0.015, len(p) * us_per_byte))
+                    stat_vid_bytes += len(p)
+                sent_something = True
             # Coalesce audio + video deltas into minimum UDP packets
-            if aud_chunk is not None or vid_chunks:
+            elif aud_chunk is not None or vid_chunks:
                 if ack_active and vid_chunks:
                     vid_chunks.append(chunk_ack_req(ack_tok))
                     ack_waiting = ack_tok
@@ -545,7 +628,7 @@ def main() -> None:
                     if vid_chunks:
                         stat_vid_bytes += len(p)
                     if not ack_active:
-                        min_d = 0.015 if args.mode == "hires" else 0.010
+                        min_d = 0.015 if args.mode in ("hires", "hires-color") else 0.010
                         time.sleep(max(min_d, len(p) * us_per_byte))
                     elif idx_p + 1 < len(pkts):
                         # Tiny spacing only between packets inside a multi-packet burst
@@ -574,6 +657,10 @@ def main() -> None:
                 except subprocess.TimeoutExpired:
                     proc.kill()
         time.sleep(0.10)
+        if opened_tx_sock:
+            sock.sendto(build_packet(seq, [chunk_input_sub("0.0.0.0", port=0, interval=0)]), target)
+            seq = (seq + 1) & 0xFF
+            time.sleep(0.03)
         for i in range(3):
             cleanup = build_cleanup_packet((seq + i) & 0xFF)
             sock.sendto(cleanup, target)

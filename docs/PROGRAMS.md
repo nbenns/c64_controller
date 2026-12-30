@@ -169,7 +169,8 @@ host/rust/target/release/c64-av --host <C64_IP> --ntsc --device /dev/video0
 | `--mode` | `shade` | Video mode: `shade` (80×50 4-level), `quarter` (80×50 1-bit), `color` (40×25), `hires` (320×200 mono), `hires-color` (320×200 16-color per-cell fg/bg) *(Python)* |
 | `--hires-style` | `clean` | Hires style: `clean` (fast crisp), `wide` (160×100 2×2), `dither` (Bayer) *(Python)* |
 | `--brightness` | `1.0` | Luma brightness multiplier for `hires` / `hires-color` (e.g. `1.25` lifts shadows) *(Python)* |
-| `--no-xor` | off | Stateless cell-aligned updates in `hires` (no XOR ghosting) *(Python)* |
+| `--no-xor` | off | Stateless cell-aligned updates in `hires` / `hires-color` (no XOR ghosting) *(Python)* |
+| `--full-frame` | off | Send complete full frame every time (zero deltas/XOR; double-buffered Bank 1 ↔ Bank 2 with atomic `FLIP` for `hires`/`hires-color`) *(Python)* |
 | `--interlace` | off | Alternate even/odd scanlines in `hires` (~2× smaller deltas) *(Python)* |
 | `--pkt-delay-us` | `85` | Per-byte pacing delay in microseconds *(Python)* |
 | `--no-ack` | off | Disable `ACK_REQ` flow-control auto-pacing *(Python)* |
