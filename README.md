@@ -287,6 +287,7 @@ python3 -m host.python.cyberpunk --test
 python3 -m host.python.game --test
 python3 -m host.python.dungeon --test
 python3 -m host.python.dashboard --test
+python3 -m host.python.science --test
 python3 tools/check_consistency.py
 python3 tools/test_uci_prg.py
 python3 -m host.python.tests.test_integration
@@ -377,6 +378,13 @@ python3 -m host.python.haunted_basic --host <C64_IP> --ntsc --hold # leave GOODN
 ```bash
 python3 -m host.python.cyberpunk --host <C64_IP> --ntsc            # 18s skyline + spinners + synthwave
 python3 -m host.python.cyberpunk --host <C64_IP> --ntsc --duration 0 --hold
+```
+
+#### `host/python/science.py` — Science & Math 60 fps Visualizer Suite
+Four silky-smooth hardware-sprite animations over crisp static 320×200 hires scientific backdrops with SID harmonic sonification (`SPACE`/Fire cycles scenes): **`lissajous`** (oscilloscope trail + exact `(a:b)` musical interval), **`lorenz`** (live RK4 butterfly effect with two diverging trajectories `Δx = 0.001`), **`bohr`** (3D tilted atomic shells + photon emission chimes), and **`solar`** (Keplerian solar orrery + comet).
+```bash
+python3 -m host.python.science --host <C64_IP> --ntsc               # auto-cycle all 4 scenes
+python3 -m host.python.science --host <C64_IP> --ntsc --mode lorenz # single scene
 ```
 
 #### `host/python/dashboard.py` — C64 Desk Companion Dashboard
