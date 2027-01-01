@@ -195,7 +195,7 @@ def build_ffmpeg_video_cmd(
         gamma = max(0.3, min(3.0, brightness))
         v_filters.append(f"eq=gamma={gamma:.2f}:contrast=1.18")
     v_filters.append(f"fps={fps}")
-    cmd = ["ffmpeg", "-loglevel", "error"]
+    cmd = ["ffmpeg", "-loglevel", "error", "-re"]
     if input_spec.startswith(("http://", "https://")):
         cmd.extend(["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"])
     if start and input_spec != "pipe:0":
@@ -263,7 +263,7 @@ def run_self_tests() -> None:
     assert v2 == "https://example.com/v.mp4" and a2 == "https://example.com/a.m4a"
 
     vcmd = build_ffmpeg_video_cmd("pipe:0", "hires-gray", 6, crop_43=True, duration=15)
-    assert "pipe:0" in vcmd and "crop=ih*4/3:ih" in ",".join(vcmd)
+    assert "-re" in vcmd and "pipe:0" in vcmd and "crop=ih*4/3:ih" in ",".join(vcmd)
     acmd = build_ffmpeg_audio_cmd("pipe:0", 3600, duration=15)
     assert "pipe:0" in acmd and "3600" in acmd
     yv = build_ytdlp_video_cmd("https://youtu.be/abc", max_height=360, start="0:30", cookies_from_browser="firefox", temp_dir="/tmp/v")
