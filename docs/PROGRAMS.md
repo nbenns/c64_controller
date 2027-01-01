@@ -570,8 +570,8 @@ python3 -m host.python.youtube --host <C64_IP> --ntsc clip.mp4
 | `--cookies-from-browser` | — | Pass browser cookies to `yt-dlp` (e.g. `firefox`, `chrome`) |
 | `--no-audio` | off | Disable `DIGI_PCM` audio |
 | `--audio-only` | off | Stream audio only (skips video init & frames for isolation testing) |
-| `--audio-rate` | `4800` | 4-bit digi sample rate in Hz (`1500..6000`) |
-| `--gain` | `2.5` | Audio gain multiplier for 4-bit digi (peak 4-bit SNR) |
+| `--audio-rate` | `3600` | 4-bit digi sample rate in Hz (`1500..6000`; `3600` = low-jitter default) |
+| `--gain` | `1.0` | Audio gain multiplier (`speechnorm` AGC handles level automatically) |
 | `--pkt-delay-us` | `85` | Open-loop pacing delay µs/byte (when `--no-ack`) |
 | `--no-ack` | off | Disable `ACK_REQ` flow control |
 | `--test-pattern` | off | Stream synthetic video/audio without a URL |

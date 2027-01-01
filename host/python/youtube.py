@@ -215,11 +215,13 @@ def build_ffmpeg_audio_cmd(
     start: str | None = None,
     duration: float = 0.0,
 ) -> list[str]:
-    # Steep 24 dB/oct brickwall keeps speech clarity (up to ~2.1 kHz at 4800 Hz) while killing >Nyquist aliases
+    # Steep 24 dB/oct brickwall + speechnorm AGC lifts quiet speech above 4-bit 1-LSB deadzone
+    # (prevents soft words/syllables dropping to absolute digital zero) while limiting loud peaks.
     lp = min(2200, int(sample_rate * 0.44))
     af = (
         f"highpass=f=150,lowpass=f={lp}:p=2,lowpass=f={lp}:p=2,"
-        "acompressor=threshold=0.10:ratio=4:attack=6:release=90:makeup=3.0,"
+        "speechnorm=e=12:r=0.002:l=1,"
+        "volume=2.2,"
         "alimiter=limit=0.92"
     )
     cmd = ["ffmpeg", "-loglevel", "error"]
@@ -327,9 +329,9 @@ def main() -> None:
     parser.add_argument("--cookies-from-browser", help="Pass browser cookies to yt-dlp (e.g. firefox, chrome)")
     parser.add_argument("--no-audio", action="store_true", help="Disable 4-bit DIGI_PCM audio")
     parser.add_argument("--audio-only", action="store_true", help="Stream audio only (skips video init & frames for isolation testing)")
-    parser.add_argument("--audio-rate", type=int, default=4800,
-                        help="4-bit digi sample rate in Hz (1500..6000, default: 4800)")
-    parser.add_argument("--gain", type=float, default=2.5, help="Audio gain multiplier for 4-bit digi (default: 2.5, peak 4-bit SNR)")
+    parser.add_argument("--audio-rate", type=int, default=3600,
+                        help="4-bit digi sample rate in Hz (1500..6000, default: 3600 low-jitter)")
+    parser.add_argument("--gain", type=float, default=1.0, help="Audio gain multiplier for 4-bit digi (default: 1.0, speechnorm AGC active)")
     parser.add_argument("--pkt-delay-us", type=int, default=85, help="Open-loop pacing delay us/byte (no-ack)")
     parser.add_argument("--no-ack", action="store_true", help="Disable ACK_REQ flow control")
     parser.add_argument("--test-pattern", action="store_true", help="Stream synthetic test video/audio (no URL needed)")
