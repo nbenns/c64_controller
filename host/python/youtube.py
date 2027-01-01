@@ -340,6 +340,8 @@ def run_self_tests() -> None:
     assert len(sc_codes) == 1000 and len(sc_cols) == 1000 and len(set(sc_cols)) > 2
     kf = encode_koala_live_frame(generate_test_video("koala", 0))
     assert kf.mode == "koala" and len(kf.bitmap) == 8000 and kf.color_ram is not None and len(kf.color_ram) == 1000
+    ok_b, ok_s = encode_hires_color_frame(generate_test_video("hires-color", 0), style="atkinson", solver="oklab")
+    assert len(ok_b) == 8000 and len(ok_s) == 1000 and len(set(ok_s)) > 2
     # Soft tanh limiter packs 256 samples -> 128 pairs without hard clipping
     test_pcm = bytes([0, 128, 255, 128] * 64)
     sp = pack_soft_digi4(test_pcm, gain=2.5)
@@ -356,8 +358,10 @@ def main() -> None:
     parser.add_argument("--ntsc", action="store_true", help="NTSC timing (default PAL)")
     parser.add_argument("--mode", choices=VIDEO_MODES, default="shade",
                         help="Video mode (default: shade 80x50 4-level grayscale)")
-    parser.add_argument("--hires-style", choices=["clean", "wide", "dither"], default="wide",
-                        help="Hires encoding style for hires* modes (default: wide)")
+    parser.add_argument("--hires-style", choices=["clean", "wide", "dither", "atkinson"], default="wide",
+                        help="Hires encoding style for hires* modes (default: wide; atkinson uses OKLab+k-means)")
+    parser.add_argument("--hires-solver", choices=["fast", "oklab"], default="fast",
+                        help="Color-pair solver for hires-color (fast=RGB LUT, oklab=perceptual OKLab+2-means)")
     parser.add_argument("--brightness", type=float, default=1.0,
                         help="Gamma/brightness lift for ALL modes (e.g. 1.35 for dark games; default: 1.0)")
     parser.add_argument("--attr-deadband", type=int, default=18,
@@ -674,7 +678,7 @@ def main() -> None:
                         if args.mode == "koala":
                             ff_obj = encode_koala_live_frame(raw_v, bg_color=0, cell_diff_bits=0)
                         elif args.mode == "hires-color":
-                            ff_bmp, ff_scr = encode_hires_color_frame(raw_v, style=args.hires_style, brightness=1.0, cell_diff_bits=0)
+                            ff_bmp, ff_scr = encode_hires_color_frame(raw_v, style=args.hires_style, brightness=1.0, cell_diff_bits=0, solver=args.hires_solver)
                             ff_obj = C64BitmapFrame(mode="hires", bitmap=ff_bmp, screen=ff_scr, color_ram=None, bg_color=0)
                         elif args.mode == "hires-gray":
                             ff_bmp, ff_scr = encode_hires_gray_frame(raw_v, style=args.hires_style, brightness=1.0, cell_diff_bits=0)
@@ -725,7 +729,8 @@ def main() -> None:
                         prev_raw_v = raw_v
                         parity = (frame & 1) if (args.interlace and prev_encoded is not None) else None
                         enc_fn = encode_hires_gray_frame if args.mode == "hires-gray" else encode_hires_color_frame
-                        enc, scr_attr = enc_fn(smooth_v, prev_encoded, prev_screen, style=args.hires_style, interlace_parity=parity, brightness=1.0, attr_deadband=args.attr_deadband)
+                        extra = {"solver": args.hires_solver} if args.mode == "hires-color" else {}
+                        enc, scr_attr = enc_fn(smooth_v, prev_encoded, prev_screen, style=args.hires_style, interlace_parity=parity, brightness=1.0, attr_deadband=args.attr_deadband, **extra)
                         a_ch, prev_screen, _, _ = build_delta_chunks(HIRES_SCR_ADDR, scr_attr, prev_screen, max_bytes=450)
                         b_budget = max(400, max_vid_bytes - sum(len(c) for c in a_ch))
                         if prev_encoded is None or args.no_xor:

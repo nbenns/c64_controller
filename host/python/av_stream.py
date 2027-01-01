@@ -245,6 +245,9 @@ def run_self_tests() -> None:
     sc_chunks, sc_eff, _, _ = build_delta_chunks(HIRES_SCR_ADDR, hc_s1, hc_s0, max_bytes=1200)
     assert sc_eff == hc_s1
     print(f"[av-test]   hires-color: {len(set(hc_s0))} unique attr pairs, attr_delta={sum(len(c) for c in sc_chunks)}B PASSED")
+    ok_b, ok_s = encode_hires_color_frame(hc_raw0, style="atkinson", solver="oklab")
+    assert len(ok_b) == 8000 and len(ok_s) == 1000 and len(set(ok_s)) > 2
+    print(f"[av-test]   hires-color[oklab+atkinson]: {len(set(ok_s))} unique attr pairs PASSED")
 
     # Verify full-frame double-buffered hires-color packetization alternates Bank 1 <-> Bank 2
     ff_frame = C64BitmapFrame(mode="hires", bitmap=hc_b0, screen=hc_s0, color_ram=None, bg_color=0)
@@ -314,8 +317,10 @@ def main() -> None:
     parser.add_argument("--ntsc", action="store_true", help="NTSC timing (3576 Hz digi); default PAL (3445 Hz)")
     parser.add_argument("--mode", choices=["shade", "shade-color", "quarter", "color", "koala", "hires", "hires-gray", "hires-color"], default="shade",
                         help="Video mode (default: shade 80x50 4-level grayscale)")
-    parser.add_argument("--hires-style", choices=["clean", "wide", "dither"], default="clean",
-                        help="Hires encoding style: clean (fast crisp), wide (160x100 2x2), dither (Bayer)")
+    parser.add_argument("--hires-style", choices=["clean", "wide", "dither", "atkinson"], default="clean",
+                        help="Hires encoding style: clean, wide (160x100 2x2), dither (Bayer), atkinson (OKLab+k-means)")
+    parser.add_argument("--hires-solver", choices=["fast", "oklab"], default="fast",
+                        help="Color-pair solver for hires-color (fast=RGB LUT, oklab=perceptual OKLab+2-means)")
     parser.add_argument("--brightness", type=float, default=1.0,
                         help="Luma brightness multiplier for hires / hires-gray / hires-color (e.g. 1.25 lifts shadows; default: 1.0)")
     parser.add_argument("--attr-deadband", type=int, default=18,
@@ -542,6 +547,7 @@ def main() -> None:
                         elif args.mode == "hires-color":
                             ff_bmp, ff_scr = encode_hires_color_frame(
                                 raw_v, style=args.hires_style, brightness=args.brightness, cell_diff_bits=0,
+                                solver=args.hires_solver,
                             )
                             ff_obj = C64BitmapFrame(mode="hires", bitmap=ff_bmp, screen=ff_scr, color_ram=None, bg_color=0)
                         elif args.mode == "hires-gray":
@@ -614,10 +620,11 @@ def main() -> None:
                         prev_raw_v = raw_v
                         parity = (frame & 1) if (args.interlace and prev_encoded is not None) else None
                         enc_fn = encode_hires_gray_frame if args.mode == "hires-gray" else encode_hires_color_frame
+                        extra = {"solver": args.hires_solver} if args.mode == "hires-color" else {}
                         encoded, scr_attr = enc_fn(
                             smooth_v, prev_encoded, prev_screen, style=args.hires_style,
                             interlace_parity=parity, brightness=args.brightness,
-                            attr_deadband=args.attr_deadband,
+                            attr_deadband=args.attr_deadband, **extra,
                         )
                         attr_chunks, prev_screen, sp_a, sn_a = build_delta_chunks(
                             HIRES_SCR_ADDR, scr_attr, prev_screen, max_bytes=450
