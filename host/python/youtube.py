@@ -165,8 +165,11 @@ def build_ytdlp_audio_cmd(
     cookies_from_browser: str | None = None,
     temp_dir: str | None = None,
 ) -> list[str]:
-    """Stream audio-only to stdout, preferring clean single-stream webm/m4a (no HLS fragment races)."""
-    fmt = "ba[ext=webm][protocol=https]/ba[ext=m4a][protocol=https]/ba[protocol^=m3u8]/ba"
+    """Stream audio-only to stdout, preferring HLS (m3u8) to avoid YouTube HTTPS DASH 403s.
+
+    Each yt-dlp process runs in its own isolated temp_dir + cwd, so HLS fragments never collide.
+    """
+    fmt = "ba[protocol^=m3u8]/ba[ext=webm]/ba[ext=m4a]/ba"
     cmd = ["yt-dlp", "--no-playlist", "--quiet", "--no-warnings", "-f", fmt]
     if temp_dir:
         cmd.extend(["-P", f"temp:{temp_dir}"])
@@ -267,6 +270,33 @@ def pack_soft_digi4(pcm_u8: bytes, gain: float = 2.2) -> bytes:
     return pack_u8_to_digi4(shaped, gain=1.0)
 
 
+def _audio_reader_thread(
+    proc: subprocess.Popen,
+    frame_bytes: int,
+    q: queue.Queue,
+    stop_evt: threading.Event,
+    eof_evt: threading.Event,
+) -> None:
+    """Lossless blocking audio reader: applies pipe backpressure instead of dropping chunks."""
+    assert proc.stdout is not None
+    try:
+        while not stop_evt.is_set():
+            data = bytearray()
+            while len(data) < frame_bytes and not stop_evt.is_set():
+                chunk = proc.stdout.read(frame_bytes - len(data))
+                if not chunk:
+                    return
+                data.extend(chunk)
+            while not stop_evt.is_set():
+                try:
+                    q.put(bytes(data), timeout=0.05)
+                    break
+                except queue.Full:
+                    continue
+    finally:
+        eof_evt.set()
+
+
 def run_self_tests() -> None:
     print("[yt-test] Verifying YouTube URL parser, ffmpeg builders & all C64 video modes...")
     assert is_youtube_or_page_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
@@ -286,7 +316,7 @@ def run_self_tests() -> None:
     yv = build_ytdlp_video_cmd("https://youtu.be/abc", max_height=360, start="0:30", cookies_from_browser="firefox", temp_dir="/tmp/v")
     assert "protocol^=m3u8" in " ".join(yv) and "temp:/tmp/v" in yv and "--cookies-from-browser" in yv
     ya = build_ytdlp_audio_cmd("https://youtu.be/abc", start="0:30", temp_dir="/tmp/a")
-    assert "ba[ext=webm]" in " ".join(ya) and "temp:/tmp/a" in ya
+    assert "ba[protocol^=m3u8]" in " ".join(ya) and "temp:/tmp/a" in ya
 
     for mode in ("shade", "quarter", "color", "hires", "hires-gray", "hires-color"):
         w, h, pix = mode_geometry(mode)
@@ -462,7 +492,7 @@ def main() -> None:
                     bufsize=aud_samples_per_pkt,
                     start_new_session=True,
                 )
-            threading.Thread(target=reader_with_eof, args=(aud_proc, aud_samples_per_pkt, aud_q, aud_eof, False), daemon=True).start()
+            threading.Thread(target=_audio_reader_thread, args=(aud_proc, aud_samples_per_pkt, aud_q, stop_evt, aud_eof), daemon=True).start()
         else:
             aud_eof.set()
 
