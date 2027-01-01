@@ -517,7 +517,7 @@ def _peak_normalize_u8(pcm_u8: bytes, target_amp: float = 116.0) -> bytes:
 def _speak_async(
     text: str,
     c64: C64Session,
-    rate_hz: int = 4000,
+    rate_hz: int = 4800,
     engine: str = "auto",
     voice: str = "",
 ) -> None:
@@ -553,15 +553,15 @@ def _speak_async(
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
-            # Warm radio band-limit (130..1800 Hz): preserves chest warmth & avoids aliasing/hoarseness
-            lp = min(1800, int(rate_hz * 0.44))
+            # Gentle gate suppresses silent-pause hiss; soft comp + limiter avoids 4-bit clipping
+            lp = min(2200, int(rate_hz * 0.42))
             pcm_u8 = subprocess.check_output(
                 [
                     ffmpeg, "-loglevel", "error", "-y", "-i", wav_path,
                     "-af", (
-                        f"highpass=f=130,lowpass=f={lp},"
-                        "agate=threshold=0.018:ratio=3:attack=4:release=100,"
-                        "acompressor=threshold=0.18:ratio=3:attack=8:release=100:makeup=1.4,"
+                        f"highpass=f=220,lowpass=f={lp},"
+                        "agate=threshold=0.02:ratio=4:attack=3:release=80,"
+                        "acompressor=threshold=0.14:ratio=4:attack=4:release=70:makeup=1.8,"
                         "alimiter=limit=0.92"
                     ),
                     "-f", "u8", "-ac", "1", "-ar", str(rate_hz), "-",
@@ -574,7 +574,7 @@ def _speak_async(
                 os.unlink(wav_path)
         if len(pcm_u8) < 2:
             return
-        centered = _peak_normalize_u8(pcm_u8, target_amp=112.0)
+        centered = _peak_normalize_u8(pcm_u8, target_amp=116.0)
         packed = pack_u8_to_digi4(centered, gain=1.0)
         if not packed:
             return
@@ -698,8 +698,8 @@ def main() -> None:
                         help="TTS engine (default: auto -> prefers flite over robotic espeak-ng)")
     parser.add_argument("--tts-voice", default="",
                         help="Voice name (flite: slt, rms, awb, kal16; espeak-ng: en-us, en-gb, etc.)")
-    parser.add_argument("--voice-rate", type=int, default=4000,
-                        help="DIGI_PCM sample rate in Hz (1500..6000, default: 4000)")
+    parser.add_argument("--voice-rate", type=int, default=4800,
+                        help="DIGI_PCM sample rate in Hz (1500..6000, default: 4800)")
     parser.add_argument("--no-sound", action="store_true", help="Disable keyboard click & chime SFX")
     parser.add_argument("--dry-run", action="store_true", help="Do not transmit UDP packets")
     parser.add_argument("--test", action="store_true", help="Run automated self-tests")
