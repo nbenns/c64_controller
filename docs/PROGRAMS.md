@@ -1,6 +1,6 @@
 # Host Programs & CLI Reference
 
-Complete parameter reference for all **16 host programs** (Python modules in `host/python/` and matching Rust binaries in `host/rust/target/release/`), the **MCP server** (`host/python/mcp_server.py`), and hardware setup/deploy helpers.
+Complete parameter reference for all **17 host programs** (Python modules in `host/python/` and 16 matching Rust binaries in `host/rust/target/release/`), the **MCP server** (`host/python/mcp_server.py`), and hardware setup/deploy helpers.
 
 All programs talk to `c64/engine.prg` over UDP port **6400** (source port must also be **6400** because Ultimate II+ UCI UDP sockets filter by source port).
 
@@ -37,6 +37,7 @@ All programs talk to `c64/engine.prg` over UDP port **6400** (source port must a
 | [Gravity Siege](#14-gamepy--c64-game) | `host.python.game` | `c64-game` | 60 fps N-body arcade shooter with 11 sprites, HUD & AI autopilot |
 | [Crypt of Ether](#15-dungeonpy--c64-dungeon) | `host.python.dungeon` | `c64-dungeon` | 2-player 4×4 dungeon crawler (C64 P1 + Web CRT or 2nd C64 P2) |
 | [Denthor #19 Fire](#16-firepy--c64-fire) | `host.python.fire` | `c64-fire` | Real-time flame effect (`--res low` 40×25 or `--res high` 80×50 shade) |
+| [OpenCode AI Terminal](#17-ai_chatpy) | `host.python.ai_chat` | — | Interactive AI chat on the C64 keyboard powered by `opencode run`, optional SID TTS |
 
 > **Common defaults:** Unless noted otherwise, `--host` defaults to the target C64 IP (pass your C64's IP explicitly, e.g., `--host <C64_IP>`), `--port` defaults to `6400`, `--source-port` defaults to `6400`, and timing defaults to **PAL (50 Hz)** unless `--ntsc` (**60 Hz**) is passed. All Python modules support `--test` for offline self-tests.
 
@@ -492,6 +493,42 @@ host/rust/target/release/c64-fire --host <C64_IP> --ntsc --res high --duration 3
 | `--no-sound` | off | Disable fireplace crackle SID audio |
 | `--dry-run` | off | Simulate without sending UDP |
 | `--test` | off | Run self-tests *(Python)* |
+
+---
+
+## 17. `ai_chat.py`
+Interactive **OpenCode AI Terminal** running natively in crisp **40×25 C64 text mode** (`$3000` Screen RAM + `$D800` Color RAM + ROM charset). Type directly on the C64 keyboard (via `INPUT_STATE` `0xB6`) or host stdin; prompts invoke `opencode run --format json` on the host with multi-turn session memory and optional SID TTS replies (`espeak-ng` + `DIGI_PCM`).
+
+**C64 Controls:**
+- Letters / numbers / `SHIFT`ed punctuation — type prompt (max 76 chars)
+- `RETURN` — send prompt to OpenCode
+- `DEL` — backspace (with key repeat) · `HOME` — clear input line
+- `CRSR_D` / `SHIFT+CRSR_D` — scroll transcript down / up · `F7` — jump to bottom
+- `F1` — clear transcript · `F3` — start new OpenCode session · `F5` — toggle SID voice TTS
+
+```bash
+python3 -m host.python.ai_chat --host <C64_IP> --ntsc
+python3 -m host.python.ai_chat --host <C64_IP> --ntsc --voice
+python3 -m host.python.ai_chat --host <C64_IP> --ntsc --model google/gemini-2.5-flash
+python3 -m host.python.ai_chat --host <C64_IP> --ntsc --standalone
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--host` | `192.168.1.64` | Ultimate II+ IP address |
+| `--port` | `6400` | Target UDP port |
+| `--source-port` | `6400` | Local UDP source port |
+| `--ntsc` | off | Use NTSC timing (default PAL) |
+| `--model` | — | Optional OpenCode model (`provider/model[#variant]`) |
+| `--agent` | — | Optional OpenCode agent name |
+| `--session` | — | Resume an existing OpenCode session ID |
+| `--server` | — | Connect to an existing OpenCode server URL |
+| `--standalone` | off | Use a private standalone OpenCode server |
+| `--no-hint` | off | Send prompts verbatim without the 40-col plain-ASCII formatting hint |
+| `--voice` | off | Speak AI replies aloud via C64 SID `DIGI_PCM` (toggle anytime with `F5`) |
+| `--no-sound` | off | Disable keyboard click & chime SFX |
+| `--dry-run` | off | Do not transmit UDP packets |
+| `--test` | off | Run self-tests |
 
 ---
 
