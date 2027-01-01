@@ -569,8 +569,8 @@ python3 -m host.python.youtube --host <C64_IP> --ntsc clip.mp4
 | `--max-height` | `360` | Max `yt-dlp` source video height (prefers HLS `m3u8` to avoid 403s) |
 | `--cookies-from-browser` | — | Pass browser cookies to `yt-dlp` (e.g. `firefox`, `chrome`) |
 | `--no-audio` | off | Disable `DIGI_PCM` audio |
-| `--audio-rate` | `3600` | 4-bit digi sample rate in Hz (`1500..6000`) |
-| `--gain` | `1.0` | Audio gain multiplier for 4-bit digi |
+| `--audio-rate` | `4800` | 4-bit digi sample rate in Hz (`1500..6000`) |
+| `--gain` | `1.2` | Audio gain multiplier for 4-bit digi |
 | `--pkt-delay-us` | `85` | Open-loop pacing delay µs/byte (when `--no-ack`) |
 | `--no-ack` | off | Disable `ACK_REQ` flow control |
 | `--test-pattern` | off | Stream synthetic video/audio without a URL |

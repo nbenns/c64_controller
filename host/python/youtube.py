@@ -213,11 +213,11 @@ def build_ffmpeg_audio_cmd(
     start: str | None = None,
     duration: float = 0.0,
 ) -> list[str]:
-    # Steep 24 dB/oct anti-alias brickwall prevents >Nyquist music harmonics folding into "beeps/boops"
-    lp = min(1800, int(sample_rate * 0.40))
+    # Steep 24 dB/oct brickwall keeps speech clarity (up to ~2.1 kHz at 4800 Hz) while killing >Nyquist aliases
+    lp = min(2200, int(sample_rate * 0.44))
     af = (
-        f"highpass=f=160,lowpass=f={lp}:p=2,lowpass=f={lp}:p=2,"
-        "acompressor=threshold=0.14:ratio=3:attack=10:release=120:makeup=2.0,"
+        f"highpass=f=150,lowpass=f={lp}:p=2,lowpass=f={lp}:p=2,"
+        "acompressor=threshold=0.10:ratio=4:attack=6:release=90:makeup=3.0,"
         "alimiter=limit=0.92"
     )
     cmd = ["ffmpeg", "-loglevel", "error"]
@@ -307,9 +307,9 @@ def main() -> None:
     parser.add_argument("--max-height", type=int, default=360, help="Max yt-dlp source height (default: 360)")
     parser.add_argument("--cookies-from-browser", help="Pass browser cookies to yt-dlp (e.g. firefox, chrome)")
     parser.add_argument("--no-audio", action="store_true", help="Disable 4-bit DIGI_PCM audio")
-    parser.add_argument("--audio-rate", type=int, default=3600,
-                        help="4-bit digi sample rate in Hz (1500..6000, default: 3600)")
-    parser.add_argument("--gain", type=float, default=1.0, help="Audio gain multiplier for 4-bit digi (default: 1.0)")
+    parser.add_argument("--audio-rate", type=int, default=4800,
+                        help="4-bit digi sample rate in Hz (1500..6000, default: 4800)")
+    parser.add_argument("--gain", type=float, default=1.2, help="Audio gain multiplier for 4-bit digi (default: 1.2)")
     parser.add_argument("--pkt-delay-us", type=int, default=85, help="Open-loop pacing delay us/byte (no-ack)")
     parser.add_argument("--no-ack", action="store_true", help="Disable ACK_REQ flow control")
     parser.add_argument("--test-pattern", action="store_true", help="Stream synthetic test video/audio (no URL needed)")
@@ -354,8 +354,8 @@ def main() -> None:
 
     w, h, pix = mode_geometry(args.mode)
     v_bytes = w * h * (3 if pix == "rgb24" else 1)
-    # 100 ms audio chunks (180 B packed at 3600 Hz) keep the 1 KB C64 ring buffer smoothly cushioned
-    aud_samples_per_pkt = (sample_rate // 10) & ~1
+    # Keep chunk_digi payload strictly <= 240 B (480 samples) even at 6000 Hz!
+    aud_samples_per_pkt = min(480, (sample_rate // 15) & ~1)
     base_addr = QUARTER_SCR_ADDR if args.mode in ("shade", "quarter") else COLOR_RAM_ADDR if args.mode == "color" else HIRES_BMP_ADDR
     max_vid_bytes = 1200 if args.mode in ("shade", "quarter", "color") else 1400
 
