@@ -54,13 +54,13 @@ def _start_ffmpeg_video(device: str, mode: str, fps: int, mirror: bool) -> subpr
     if mirror:
         vf = f"hflip,{vf}"
     cmd = [
-        "ffmpeg", "-loglevel", "error",
+        "ffmpeg", "-nostdin", "-loglevel", "error",
         "-f", "v4l2", "-i", device,
         "-vf", vf,
         "-f", "rawvideo", "-pix_fmt", pix,
         "-",
     ]
-    return subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=w * h * (3 if pix == "rgb24" else 1))
+    return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=w * h * (3 if pix == "rgb24" else 1))
 
 
 def build_audio_filter(
@@ -102,27 +102,27 @@ def _start_ffmpeg_audio(
     low_lat = ["-fflags", "nobuffer", "-flags", "low_delay"]
     if audio_file:
         cmd = [
-            "ffmpeg", "-loglevel", "error",
+            "ffmpeg", "-nostdin", "-loglevel", "error",
             *low_lat,
             "-re", "-i", audio_file,
             *af_args,
             "-ac", "1", "-ar", str(sample_rate),
             "-f", "u8", "-",
         ]
-        return subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=0)
+        return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=0)
 
     # Prefer PulseAudio/PipeWire on Fedora, fall back to ALSA
     for backend in ("pulse", "alsa"):
         in_opts = ["-fragment_size", "512"] if backend == "pulse" else []
         cmd = [
-            "ffmpeg", "-loglevel", "error",
+            "ffmpeg", "-nostdin", "-loglevel", "error",
             *low_lat,
             "-f", backend, *in_opts, "-i", audio_device,
             *af_args,
             "-ac", "1", "-ar", str(sample_rate),
             "-f", "u8", "-",
         ]
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
         time.sleep(0.15)
         if proc.poll() is None:
             return proc

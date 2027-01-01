@@ -210,7 +210,7 @@ def build_ffmpeg_video_cmd(
         gamma = max(0.3, min(3.0, brightness))
         v_filters.append(f"eq=gamma={gamma:.2f}:contrast=1.18")
     v_filters.append(f"fps={fps}")
-    cmd = ["ffmpeg", "-loglevel", "error", "-re"]
+    cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-re"]
     if input_spec.startswith(("http://", "https://")):
         cmd.extend(["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"])
     if start and input_spec != "pipe:0":
@@ -240,7 +240,7 @@ def build_ffmpeg_audio_cmd(
         "acompressor=threshold=0.10:ratio=3:attack=6:release=140:makeup=2.8,"
         "alimiter=limit=0.92"
     )
-    cmd = ["ffmpeg", "-loglevel", "error"]
+    cmd = ["ffmpeg", "-nostdin", "-loglevel", "error"]
     if input_spec.startswith(("http://", "https://")):
         cmd.extend(["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"])
     if start and input_spec != "pipe:0":
