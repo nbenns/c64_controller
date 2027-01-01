@@ -467,12 +467,13 @@ def main() -> None:
             while vid_q.empty() and not vid_eof.is_set() and time.monotonic() < v_wait:
                 time.sleep(0.02)
 
-        # Two-stage DIGI_PCM prime (~200 ms cushion) BEFORE setting custom CIA2 Timer A rate
+        # Three-stage DIGI_PCM prime (~480 B = ~200-300 ms cushion, half of the 1 KB C64 ring buffer)
+        # sent BEFORE setting custom CIA2 Timer A rate so engine.prg doesn't reset $DD04/$DD05.
         tone_state = [0.0, 0]
         if not args.no_audio:
             primed = 0
             p_deadline = time.monotonic() + 8.0
-            while primed < 2 and time.monotonic() < p_deadline:
+            while primed < 3 and time.monotonic() < p_deadline:
                 if args.test_pattern:
                     raw_a = generate_test_tone_u8(aud_samples_per_pkt, sample_rate, tone_state)
                 else:
@@ -505,6 +506,8 @@ def main() -> None:
         stat_t = start_t
         stat_frames = 0
         stat_vbytes = 0
+        stat_aud_miss = 0
+        stat_aud_sent = 0
 
         while True:
             now = time.monotonic()
@@ -531,9 +534,17 @@ def main() -> None:
                         raw_a = None
                 if raw_a:
                     aud_chunk = chunk_digi_pcm(pack_u8_to_digi4(raw_a, gain=args.gain))
-                next_a += audio_dt
-                if next_a < now - 0.40:
-                    next_a = now
+                    stat_aud_sent += 1
+                    next_a += audio_dt
+                    if next_a < now - 0.50:
+                        next_a = now
+                    # Send audio immediately on its own tiny packet so big video frames never starve it
+                    sock.sendto(build_packet(seq, [aud_chunk]), target)
+                    seq = (seq + 1) & 0xFF
+                    aud_chunk = None
+                    sent_any = True
+                else:
+                    stat_aud_miss += 1
 
             vid_chunks: list[bytes] = []
             full_pkts: list[bytes] | None = None
@@ -652,9 +663,10 @@ def main() -> None:
             if now - stat_t >= 2.0:
                 dt = now - stat_t
                 avg_v = (stat_vbytes // stat_frames) if stat_frames else 0
-                print(f"[yt] t={int(now - start_t):3d}s fps={stat_frames / dt:4.1f} avg_vid={avg_v:4d}B")
+                a_info = "" if args.no_audio else f" a_ok={stat_aud_sent} a_miss={stat_aud_miss}"
+                print(f"[yt] t={int(now - start_t):3d}s fps={stat_frames / dt:4.1f} avg_vid={avg_v:4d}B{a_info}")
                 stat_t = now
-                stat_frames = stat_vbytes = 0
+                stat_frames = stat_vbytes = stat_aud_miss = stat_aud_sent = 0
 
             if not sent_any:
                 time.sleep(0.004)
