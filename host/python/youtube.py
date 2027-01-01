@@ -78,6 +78,7 @@ from host.python.video_codec import (
     generate_test_tone_u8,
     generate_test_video,
     pack_chunks_to_packets,
+    pack_soft_digi4,
 )
 
 VIDEO_MODES = ("shade", "shade-color", "quarter", "color", "koala", "hires", "hires-gray", "hires-color")

@@ -630,6 +630,21 @@ def build_video_init_packets(mode: str, tint_color: int, seq: int) -> tuple[list
     return pkts, seq
 
 
+def pack_soft_digi4(pcm_u8: bytes, gain: float = 2.5) -> bytes:
+    """DC-center and soft-limit (tanh) before 4-bit packing for clean 8580 SID playback."""
+    from host.python.protocol import pack_u8_to_digi4
+
+    if gain <= 1.05:
+        return pack_u8_to_digi4(pcm_u8, gain=gain)
+    mean = sum(pcm_u8) / max(1, len(pcm_u8))
+    scale = gain / 120.0
+    shaped = bytes(
+        max(0, min(255, int(round(128.0 + 120.0 * math.tanh((b - mean) * scale)))))
+        for b in pcm_u8
+    )
+    return pack_u8_to_digi4(shaped, gain=1.0)
+
+
 def build_digi_rate_chunk(sample_rate: int, ntsc: bool) -> bytes:
     """Build MEM_WRITE to CIA2 Timer A latch ($DD04/$DD05) to set digi playback rate at runtime."""
     if not 1500 <= sample_rate <= 6000:

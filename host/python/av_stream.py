@@ -23,17 +23,18 @@ from host.python.palette import (
 )
 from host.python.protocol import (
     DIGI_RATE_NTSC, DIGI_RATE_PAL, MAX_UCI_PACKET_BYTES, SID_CLOCK_NTSC,
-    SID_CLOCK_PAL, build_packet, chunk_ack_req, chunk_digi_pcm,
+    SID_CLOCK_PAL, build_packet, chunk_ack_req, chunk_digi_pcm, chunk_flip,
     chunk_input_sub, chunk_mem_auto, pack_u8_to_digi4,
 )
 from host.python.transport import UdpClient
 from host.python.video_codec import (
-    COLOR_RAM_ADDR, HIRES_BMP_ADDR, HIRES_SCR_ADDR, QUARTER_SCR_ADDR, build_cleanup_packet,
-    build_delta_chunks, build_delta_packets, build_digi_rate_chunk,
+    COLOR_RAM_ADDR, HIRES_BMP_ADDR, HIRES_SCR_ADDR, IDLE_D016, IDLE_D018, QUARTER_SCR_ADDR,
+    build_cleanup_packet, build_delta_chunks, build_delta_packets, build_digi_rate_chunk,
     build_hires_cell_chunks, build_quarter_charset, build_shade_charset,
     build_video_init_packets, build_xor_rle_chunks, encode_color_frame,
     encode_quarter_frame, encode_shade_color_frame, encode_shade_frame,
     generate_test_tone_u8, generate_test_video, pack_chunks_to_packets,
+    pack_soft_digi4,
 )
 
 def _start_ffmpeg_video(device: str, mode: str, fps: int, mirror: bool) -> subprocess.Popen:
@@ -66,20 +67,25 @@ def build_audio_filter(
     sample_rate: int,
     raw: bool = False,
     denoise: bool = False,
-    gate_threshold: float = 0.035,
+    gate_threshold: float = 0.010,
 ) -> str | None:
-    """Low-latency anti-aliasing + noise gate + compression chain for 4-bit C64 digi.
-
-    FFT denoise (afftdn) is opt-in via denoise=True because its window adds noticeable latency.
+    """Tuned 4-bit C64 speech/audio chain (matches youtube.py):
+    24 dB/oct brickwall anti-alias, +4 dB vocal presence EQ, gentle gate & comp + limiter.
     """
     if raw:
         return None
-    lp_hz = min(2600, int(sample_rate * 0.43))
-    parts = [f"highpass=f=180", f"lowpass=f={lp_hz}"]
+    lp_hz = min(2250, int(sample_rate * 0.44))
+    parts = [
+        "highpass=f=220:p=2",
+        f"lowpass=f={lp_hz}:p=2",
+        f"lowpass=f={lp_hz}:p=2",
+        "equalizer=f=1400:t=q:w=1.2:g=4",
+    ]
     if denoise:
         parts.append("afftdn=nr=18:nf=-30")
-    parts.append(f"agate=threshold={gate_threshold:.3f}:ratio=6:attack=3:release=90")
-    parts.append("acompressor=threshold=0.12:ratio=4:attack=5:release=80:makeup=2")
+    parts.append(f"agate=threshold={gate_threshold:.3f}:ratio=2:attack=3:release=180")
+    parts.append("acompressor=threshold=0.10:ratio=3:attack=6:release=140:makeup=2.8")
+    parts.append("alimiter=limit=0.92")
     return ",".join(parts)
 
 
@@ -341,18 +347,19 @@ def main() -> None:
     parser.add_argument("--threshold", type=int, default=-1, help="Fixed luma threshold for quarter/hires mode (-1 = auto)")
     parser.add_argument("--no-mirror", action="store_true", help="Disable horizontal mirror on webcam")
     parser.add_argument("--no-audio", action="store_true", help="Disable audio streaming")
-    parser.add_argument("--audio-rate", type=int, default=3000,
-                        help="4-bit digi sample rate in Hz (1500..6000, default: 3000 balanced CPU/voice)")
+    parser.add_argument("--audio-only", action="store_true", help="Stream audio only (blanks screen $D011=$0B for zero badline jitter)")
+    parser.add_argument("--audio-rate", type=int, default=5000,
+                        help="4-bit digi sample rate in Hz (1500..6000, default: 5000 bright voice; 0 = native 3576/3445)")
     parser.add_argument("--audio-device", default="default",
                         help="PulseAudio/PipeWire or ALSA mic source name (default: default)")
     parser.add_argument("--raw-audio", action="store_true",
-                        help="Disable real-time highpass/lowpass/gate/compressor filter chain")
+                        help="Disable real-time highpass/lowpass/EQ/gate/compressor filter chain")
     parser.add_argument("--denoise", action="store_true",
                         help="Enable FFT broadband denoise (afftdn); adds slight extra audio latency")
-    parser.add_argument("--gate-threshold", type=float, default=0.035,
-                        help="Noise gate threshold (0.01..0.2, raise to suppress speaker echo; default: 0.035)")
+    parser.add_argument("--gate-threshold", type=float, default=0.010,
+                        help="Noise gate threshold (0.01..0.2, raise to suppress speaker echo; default: 0.010)")
     parser.add_argument("--audio-file", help="Stream audio from a file (mp3/wav/etc.) instead of mic")
-    parser.add_argument("--gain", type=float, default=1.4, help="Audio gain multiplier for 4-bit digi (default: 1.4)")
+    parser.add_argument("--gain", type=float, default=2.5, help="Audio gain multiplier for 4-bit digi (default: 2.5, soft tanh)")
     parser.add_argument("--test-pattern", action="store_true", help="Use synthetic video instead of camera")
     parser.add_argument("--test-tone", action="store_true", help="Use synthetic arpeggio instead of mic")
     parser.add_argument("--duration", type=float, default=0.0, help="Duration in seconds (0 = until Ctrl+C)")
@@ -390,8 +397,11 @@ def main() -> None:
     vid_q: queue.Queue = queue.Queue(maxsize=2)
     aud_q: queue.Queue = queue.Queue(maxsize=4)  # ~200 ms cap so audio never lags seconds behind
 
+    if args.audio_only and args.no_audio:
+        parser.error("Cannot combine --audio-only and --no-audio")
+
     # Start capture pipelines
-    if not args.test_pattern:
+    if not args.test_pattern and not args.audio_only:
         if args.mode in ("shade", "quarter"):
             v_bytes = 80 * 50
         elif args.mode == "shade-color":
@@ -407,8 +417,8 @@ def main() -> None:
         vid_proc = _start_ffmpeg_video(args.device, args.mode, target_fps, mirror=not args.no_mirror)
         threading.Thread(target=_reader_thread, args=(vid_proc, v_bytes, vid_q, stop_evt, True), daemon=True).start()
 
-    # Audio chunk size: ~50 ms of 4-bit packed samples (~75 B at 3000 Hz -> crisp low latency)
-    aud_samples_per_pkt = (sample_rate // 20) & ~1
+    # Audio chunk size: ~66 ms, capped safely <= 240 B (480 samples) even at 6000 Hz
+    aud_samples_per_pkt = min(480, (sample_rate // 15) & ~1)
     if not args.no_audio and not args.test_tone:
         aud_proc = _start_ffmpeg_audio(
             sample_rate, args.audio_file, args.audio_device,
@@ -418,17 +428,26 @@ def main() -> None:
 
     seq = 0
     region = "NTSC" if args.ntsc else "PAL"
-    kind = "full-frame double-buffered" if args.full_frame else "sparse+RLE deltas"
-    print(f"[av] Streaming mode={args.mode} ({target_fps} fps, {kind}) + "
-          f"{'no audio' if args.no_audio else f'{sample_rate} Hz 4-bit digi'} -> {target[0]}:{target[1]} ({region})")
+    if args.audio_only:
+        print(f"[av] Streaming mode=audio-only ({sample_rate} Hz, screen blanked $D011=$0B) -> {target[0]}:{target[1]} ({region})")
+    else:
+        kind = "full-frame double-buffered" if args.full_frame else "sparse+RLE deltas"
+        print(f"[av] Streaming mode={args.mode} ({target_fps} fps, {kind}) + "
+              f"{'no audio' if args.no_audio else f'{sample_rate} Hz 4-bit digi'} -> {target[0]}:{target[1]} ({region})")
     print("[av] Press Ctrl+C to stop.")
 
     try:
-        # Send mode init packets with safe pacing
-        init_pkts, seq = build_video_init_packets(args.mode, args.color, seq)
-        for p in init_pkts:
-            sock.sendto(p, target)
-            time.sleep(max(0.015, len(p) * 0.00008))
+        if args.audio_only:
+            # Blank VIC-II display ($D011 bit 4 = 0) to eliminate 100% of badline DMA stalls
+            sock.sendto(build_packet(seq, [chunk_flip(0, IDLE_D018, d016=IDLE_D016, d011=0x0B)]), target)
+            seq = (seq + 1) & 0xFF
+            time.sleep(0.025)
+        else:
+            # Send mode init packets with safe pacing
+            init_pkts, seq = build_video_init_packets(args.mode, args.color, seq)
+            for p in init_pkts:
+                sock.sendto(p, target)
+                time.sleep(max(0.015, len(p) * 0.00008))
 
         tone_state = [0.0, 0]
         prev_encoded: bytes | None = None
@@ -478,23 +497,41 @@ def main() -> None:
             else:
                 print("[av] No ACK reply — using paced mode (--pkt-delay-us)")
 
-        # Pre-buffer 1 audio packet (~50 ms) for low latency, and set CIA2 Timer A rate
+        # 3-stage DIGI_PCM prime (~half of 1 KB ring buffer) + ACK'd rate_chunk (exact pitch)
+        eff_gain = 1.0 if args.test_tone else args.gain
+        stat_aud_sent = 0
+        stat_aud_miss = 0
         if not args.no_audio:
-            for pre_i in range(1):
+            primed = 0
+            p_deadline = time.monotonic() + 3.0
+            while primed < 3 and time.monotonic() < p_deadline:
                 if args.test_tone:
                     raw_a = generate_test_tone_u8(aud_samples_per_pkt, sample_rate, tone_state)
                 else:
                     try:
-                        raw_a = aud_q.get(timeout=0.5)
+                        raw_a = aud_q.get(timeout=0.3)
                     except queue.Empty:
-                        break
-                pre_chunks = [chunk_digi_pcm(pack_u8_to_digi4(raw_a, args.gain))]
-                if pre_i == 0:
-                    pre_chunks.append(rate_chunk)  # override $DD04/$DD05 after digi starts
-                pkt_a = build_packet(seq, pre_chunks)
-                sock.sendto(pkt_a, target)
+                        continue
+                sock.sendto(build_packet(seq, [chunk_digi_pcm(pack_soft_digi4(raw_a, gain=eff_gain))]), target)
                 seq = (seq + 1) & 0xFF
-                time.sleep(0.018)
+                time.sleep(0.020)
+                if primed == 0:
+                    for _ in range(2 if not ack_active else 1):
+                        sock.sendto(build_packet(seq, [rate_chunk]), target)
+                        seq = (seq + 1) & 0xFF
+                        time.sleep(0.020)
+                    if ack_active:
+                        sock.sendto(build_packet(seq, [rate_chunk, chunk_ack_req(ack_tok)]), target)
+                        seq = (seq + 1) & 0xFF
+                        w_end = time.monotonic() + 0.15
+                        while time.monotonic() < w_end:
+                            _, got_t = client.poll_replies()
+                            target = client.target
+                            if got_t == ack_tok:
+                                break
+                            time.sleep(0.003)
+                        ack_tok = (ack_tok + 1) & 0xFF
+                primed += 1
 
         while args.duration <= 0 or (time.monotonic() - start_time) < args.duration:
             _, got_ack = client.poll_replies()
@@ -507,7 +544,7 @@ def main() -> None:
                 ack_waiting = None  # rare dropped ACK -> recover immediately
             sent_something = False
 
-            # Gather pending DIGI_PCM audio chunk (coalesced with video delta when possible!)
+            # Send pending DIGI_PCM audio immediately on its own spaced packet (never starved by video)
             aud_chunk: bytes | None = None
             if not args.no_audio and now >= next_audio_t:
                 raw_a = None
@@ -519,17 +556,26 @@ def main() -> None:
                     except queue.Empty:
                         pass
                 if raw_a is not None:
-                    packed_a = pack_u8_to_digi4(raw_a, args.gain)
+                    packed_a = pack_soft_digi4(raw_a, gain=eff_gain)
                     aud_chunk = chunk_digi_pcm(packed_a)
                     stat_aud_bytes += len(packed_a)
-                next_audio_t += audio_dt
-                if next_audio_t < now - 0.15:
-                    next_audio_t = now
+                    stat_aud_sent += 1
+                    next_audio_t += audio_dt
+                    if next_audio_t < now - 0.50:
+                        next_audio_t = now
+                    sock.sendto(build_packet(seq, [aud_chunk]), target)
+                    seq = (seq + 1) & 0xFF
+                    aud_chunk = None
+                    sent_something = True
+                    time.sleep(0.010)
+                    continue
+                else:
+                    stat_aud_miss += 1
 
             # Gather video delta chunks OR full-frame refresh (gated on ACK when active so C64 never drops frames)
             vid_chunks: list[bytes] = []
             full_pkts: list[bytes] | None = None
-            if now >= next_video_t and ack_waiting is None:
+            if (not args.audio_only) and now >= next_video_t and ack_waiting is None:
                 raw_v = None
                 if args.test_pattern:
                     raw_v = generate_test_video(args.mode, frame)
@@ -736,9 +782,9 @@ def main() -> None:
                 dt = now - stat_t
                 avg_v = (stat_vid_bytes // stat_frames) if stat_frames else 0
                 print(f"[av] fps={stat_frames / dt:4.1f} avg_vid={avg_v:3d}B "
-                      f"sparse={stat_sparse} span={stat_span} audio={int(stat_aud_bytes / dt)}B/s")
+                      f"sparse={stat_sparse} span={stat_span} audio={int(stat_aud_bytes / dt)}B/s a_ok={stat_aud_sent} a_miss={stat_aud_miss}")
                 stat_t = now
-                stat_frames = stat_vid_bytes = stat_aud_bytes = stat_sparse = stat_span = 0
+                stat_frames = stat_vid_bytes = stat_aud_bytes = stat_sparse = stat_span = stat_aud_sent = stat_aud_miss = 0
 
             if not sent_something:
                 time.sleep(0.004)

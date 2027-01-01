@@ -187,13 +187,14 @@ host/rust/target/release/c64-av --host <C64_IP> --ntsc --device /dev/video0
 | `--threshold` | `-1` | Fixed luma threshold for `quarter`/`hires` mode (`-1` = outlier-resistant `p45` auto in `hires`) *(Python)* |
 | `--no-mirror` | off | Disable horizontal mirror on webcam |
 | `--no-audio` | off | Disable audio streaming |
-| `--audio-rate` | `3000` | 4-bit digi sample rate in Hz (`1500..6000`) |
+| `--audio-only` | off | Stream audio only (blanks screen `$D011=$0B` for zero VIC badline jitter) *(Python)* |
+| `--audio-rate` | `5000` | 4-bit digi sample rate in Hz (`1500..6000`; `0` = native `3576`/`3445`) |
 | `--audio-device` | `default` | PulseAudio/PipeWire or ALSA source name |
-| `--raw-audio` | off | Disable highpass/lowpass/gate/compressor filter chain |
+| `--raw-audio` | off | Disable highpass/lowpass/EQ/gate/compressor filter chain |
 | `--denoise` | off | Enable FFT broadband denoise (`afftdn`) *(Python)* |
-| `--gate-threshold` | `0.035` | Noise gate threshold (`0.01..0.2`, raise to cut echo) |
+| `--gate-threshold` | `0.010` | Noise gate threshold (`0.01..0.2`, raise to cut echo) |
 | `--audio-file` | — | Stream audio from file (mp3/wav/etc.) instead of mic *(Python)* |
-| `--gain` | `1.4` | Audio gain multiplier for 4-bit digi |
+| `--gain` | `2.5` | Audio gain multiplier for 4-bit digi (soft `tanh` limiter) |
 | `--test-pattern` | off | Synthetic video instead of camera *(Python)* |
 | `--test-tone` | off | Synthetic arpeggio instead of mic *(Python)* |
 | `--duration` | `0` | Duration in seconds (`0` = until Ctrl+C) |
