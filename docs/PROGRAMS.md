@@ -152,14 +152,15 @@ host/rust/target/release/c64-canvas --host <C64_IP> --mode koala --duration 10
 ---
 
 ## 5. `av_stream.py` / `c64-av`
-Real-time webcam video + microphone (or audio file) streamer combining compact video codecs (`shade`, `quarter`, `color`, `hires`, `hires-gray`, `hires-color`) with 4-bit `DIGI_PCM` audio via CIA2 Timer A NMI. Requires `ffmpeg` for capture/audio filtering.
+Real-time webcam video + microphone (or audio file) streamer combining 8 C64 video modes (`shade`, `shade-color`, `quarter`, `color`, `koala`, `hires`, `hires-gray`, `hires-color`) with tuned 4-bit `DIGI_PCM` audio via CIA2 Timer A NMI. Requires `ffmpeg` for capture/audio filtering.
 
 ```bash
-python3 -m host.python.av_stream --host <C64_IP> --ntsc --mode shade
+python3 -m host.python.av_stream --host <C64_IP> --ntsc --mode shade-color
+python3 -m host.python.av_stream --host <C64_IP> --ntsc --mode koala --full-frame
 python3 -m host.python.av_stream --host <C64_IP> --ntsc --mode hires --hires-style clean --brightness 1.2
 python3 -m host.python.av_stream --host <C64_IP> --ntsc --mode hires-gray --full-frame --hires-style dither --no-audio
 python3 -m host.python.av_stream --host <C64_IP> --ntsc --mode hires-gray --hires-style wide --attr-deadband 24 --no-audio
-python3 -m host.python.av_stream --host <C64_IP> --ntsc --mode hires-color --full-frame --hires-style wide --no-audio
+python3 -m host.python.av_stream --host <C64_IP> --ntsc --mode hires-color --hires-style atkinson --full-frame --no-audio
 python3 -m host.python.av_stream --host <C64_IP> --ntsc --test-pattern --test-tone --duration 10
 python3 -m host.python.av_stream --host <C64_IP> --ntsc --audio-file track.mp3 --no-mirror
 host/rust/target/release/c64-av --host <C64_IP> --ntsc --device /dev/video0
@@ -203,7 +204,8 @@ host/rust/target/release/c64-av --host <C64_IP> --ntsc --device /dev/video0
 > **Anti-flicker & flow-control notes:**
 > - **Auto-exposure (`hires`):** Uses the **45th percentile (`p45`)** instead of `(min+max)//2` so bright lamps or windows do not crush indoor faces to black.
 > - **Delta anti-flicker (`hires-gray`/`hires-color`):** Applies motion-adaptive temporal smoothing (`|Δ| < 14` blends `0.25*new + 0.75*prev`; `|Δ| ≥ 14` passes straight through), per-cell `$4000` hysteresis (`--attr-deadband`), and rolling 1-row self-heal (`320 B` bitmap + `40 B` attrs) every 2nd frame when XOR is enabled.
-> - **Grayscale vs. color:** `hires-gray` restricts cells to the 5 true C64 grays (`0`, `11`, `12`, `15`, `1`) — zero chroma noise and tight `$4000` compression. Use `--full-frame` for tear-free, zero-artifact double-buffered Bank 1 ↔ Bank 2 refresh.
+> - **Grayscale vs. color:** `hires-gray` restricts cells to the 5 true C64 grays (`0`, `11`, `12`, `15`, `1`) — zero chroma noise and tight `$4000` compression. `shade-color` adds per-cell Color RAM (`MEM_NIBBLE`) to `shade` (64 perceived colors in hires text mode); `koala` gives 160×200 4-color-per-cell multicolor. Use `--full-frame` for tear-free double-buffered Bank 1 ↔ Bank 2 refresh, or `--hires-style atkinson` / `--hires-solver oklab` for perceptual OKLab + 2-color k-means.
+> - **Tuned audio & terminal safety:** Uses the shared `pack_soft_digi4()` `tanh` limiter (`--gain 2.5`), 24 dB/oct brickwall anti-alias lowpass, `+4 dB` presence EQ (`1.4 kHz`), relaxed `agate` (`0.010`), 3-stage prime + ACK'd `rate_chunk`, spaced standalone sends, `a_ok`/`a_miss` counters, and `-nostdin` / `stdin=DEVNULL` so `Ctrl+C` never corrupts terminal echo.
 
 ---
 
@@ -539,14 +541,16 @@ python3 -m host.python.ai_chat --host <C64_IP> --ntsc --standalone
 ---
 
 ## 18. `youtube.py`
-Stream **YouTube videos**, direct media URLs (`.mp4`/`.mkv`/`.webm`/`.m3u8`), or local video files live to the C64 with synchronized 4-bit `DIGI_PCM` audio, `ACK_REQ` flow control (auto-opens `ZP_TX_SOCK` on fw `3.16+`), and all 6 C64 video modes (`shade`, `quarter`, `color`, `hires`, `hires-gray`, `hires-color`).
+Stream **YouTube videos**, direct media URLs (`.mp4`/`.mkv`/`.webm`/`.m3u8`), or local video files live to the C64 with synchronized 4-bit `DIGI_PCM` audio, `ACK_REQ` flow control (auto-opens `ZP_TX_SOCK` on fw `3.16+`), and **all 8 C64 video modes** (`shade`, `shade-color`, `quarter`, `color`, `koala`, `hires`, `hires-gray`, `hires-color`). Uses HLS (`m3u8`) split `yt-dlp` pipes in isolated temp directories/process groups (clean `Ctrl+C`, no `--Frag*` races) and a lossless blocking audio reader.
 
 **Prerequisites:** `sudo dnf install -y yt-dlp ffmpeg` *(Fedora; `yt-dlp` is only needed for YouTube/page URLs — local files and direct `.mp4` URLs only need `ffmpeg`)*.
 
 ```bash
-python3 -m host.python.youtube --host <C64_IP> --ntsc --crop-43 "https://www.youtube.com/watch?v=..."
+python3 -m host.python.youtube --host <C64_IP> --ntsc --mode shade-color "https://www.youtube.com/watch?v=..."
+python3 -m host.python.youtube --host <C64_IP> --ntsc --mode koala --full-frame "<URL>"
+python3 -m host.python.youtube --host <C64_IP> --ntsc --mode hires-color --hires-style atkinson --full-frame "<URL>"
 python3 -m host.python.youtube --host <C64_IP> --ntsc --mode color --crop-43 "<URL>"
-python3 -m host.python.youtube --host <C64_IP> --ntsc --mode hires-gray --full-frame --crop-43 "<URL>"
+python3 -m host.python.youtube --host <C64_IP> --ntsc --audio-only "<URL>"
 python3 -m host.python.youtube --host <C64_IP> --ntsc --start 0:30 --duration 60 "<URL>"
 python3 -m host.python.youtube --host <C64_IP> --ntsc clip.mp4
 ```
