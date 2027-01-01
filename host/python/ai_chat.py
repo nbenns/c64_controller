@@ -444,10 +444,10 @@ def parse_opencode_json_line(line: str) -> tuple[str | None, str | None]:
 
     # Generic fallback for unknown text-bearing JSON events
     if isinstance(ev.get("error"), str):
-        return sid, f"\nERR: {ev['error']}"
+        return sid, f"__OPENCODE_WARN__:{ev['error']}"
     if isinstance(ev.get("error"), dict):
         msg = ev["error"].get("message") or ev["error"].get("name") or str(ev["error"])
-        return sid, f"\nERR: {msg}"
+        return sid, f"__OPENCODE_WARN__:{msg}"
     if isinstance(part.get("text"), str) and part.get("type") == "text":
         return sid, part["text"]
     return sid, None
@@ -592,6 +592,8 @@ def run_self_tests() -> None:
     assert sid2 == "ses_abc123" and txt2 == "!"
     sid3, txt3 = parse_opencode_json_line('{"type":"reasoning","sessionID":"ses_abc123","part":{"text":"secret"}}')
     assert sid3 == "ses_abc123" and txt3 is None
+    _, warn_txt = parse_opencode_json_line('{"type":"error","error":{"message":"overloaded"}}')
+    assert warn_txt == "__OPENCODE_WARN__:overloaded"
     assert parse_opencode_json_line("PLAIN FALLBACK") == (None, "PLAIN FALLBACK")
 
     # 4. Command builder
@@ -666,6 +668,7 @@ def main() -> None:
             system_hint=hint,
         )
         full_reply: list[str] = []
+        last_warn: str | None = None
         found_sid = cur_sid
         try:
             proc = subprocess.Popen(
@@ -681,12 +684,17 @@ def main() -> None:
                 if new_sid and not found_sid:
                     found_sid = new_sid
                     ai_q.put(("sid", new_sid))
-                if delta:
+                if delta and delta.startswith("__OPENCODE_WARN__:"):
+                    last_warn = delta.split(":", 1)[1].strip()
+                    ai_q.put(("warn", last_warn))
+                elif delta:
                     full_reply.append(delta)
                     ai_q.put(("delta", delta))
             rc = proc.wait()
             if rc != 0 and not full_reply:
-                ai_q.put(("error", f"OPENCODE EXIT {rc}"))
+                ai_q.put(("error", last_warn or f"OPENCODE EXIT {rc}"))
+            elif not full_reply and last_warn:
+                ai_q.put(("error", last_warn))
             else:
                 ai_q.put(("done", "".join(full_reply)))
         except Exception as exc:
@@ -776,6 +784,11 @@ def main() -> None:
                     if etype == "sid":
                         session_id = str(payload)
                         ui.session_tag = session_id[-4:].upper()
+                        dirty = True
+                    elif etype == "warn":
+                        print(f"[retry] {payload}")
+                        ui.status = "RETRY"
+                        ui.status_col = COL_YELLOW
                         dirty = True
                     elif etype == "delta":
                         ui.append_ai_text(str(payload))
