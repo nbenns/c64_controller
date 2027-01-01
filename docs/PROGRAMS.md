@@ -557,7 +557,7 @@ python3 -m host.python.youtube --host <C64_IP> --ntsc clip.mp4
 | `--ntsc` | off | Use NTSC timing (default PAL) |
 | `--mode` | `shade` | `shade`, `quarter`, `color`, `hires`, `hires-gray`, `hires-color` |
 | `--hires-style` | `wide` | `clean`, `wide`, `dither` for `hires*` modes |
-| `--brightness` | `1.1` | Luma multiplier for `hires*` modes |
+| `--brightness` | `1.35` | Gamma/contrast lift in `ffmpeg` across all 6 modes (helps dark games/movies) |
 | `--attr-deadband` | `18` | Per-cell `$4000` hysteresis in `hires-gray` / `hires-color` delta mode |
 | `--full-frame` | off | Double-buffered full frame refresh (Bank 1 ↔ 2 for `hires*`) |
 | `--no-xor` / `--interlace` | off | Stateless cell updates / alternate scanlines in `hires*` delta mode |
@@ -570,7 +570,7 @@ python3 -m host.python.youtube --host <C64_IP> --ntsc clip.mp4
 | `--cookies-from-browser` | — | Pass browser cookies to `yt-dlp` (e.g. `firefox`, `chrome`) |
 | `--no-audio` | off | Disable `DIGI_PCM` audio |
 | `--audio-rate` | `3600` | 4-bit digi sample rate in Hz (`1500..6000`) |
-| `--gain` | `1.0` | Audio gain multiplier |
+| `--gain` | `1.8` | Audio gain multiplier for 4-bit digi |
 | `--pkt-delay-us` | `85` | Open-loop pacing delay µs/byte (when `--no-ack`) |
 | `--no-ack` | off | Disable `ACK_REQ` flow control |
 | `--test-pattern` | off | Stream synthetic video/audio without a URL |

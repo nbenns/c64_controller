@@ -176,12 +176,17 @@ def build_ffmpeg_video_cmd(
     crop_43: bool = False,
     start: str | None = None,
     duration: float = 0.0,
+    brightness: float = 1.0,
 ) -> list[str]:
     w, h, pix = mode_geometry(mode)
     v_filters: list[str] = []
     if crop_43:
         v_filters.append("crop=ih*4/3:ih")
     v_filters.append(f"scale={w}:{h}:flags=area")
+    if brightness != 1.0:
+        # Gamma + mild contrast lift makes dark games/movies pop cleanly in all C64 modes
+        gamma = max(0.3, min(3.0, brightness))
+        v_filters.append(f"eq=gamma={gamma:.2f}:contrast=1.18")
     v_filters.append(f"fps={fps}")
     cmd = ["ffmpeg", "-loglevel", "error"]
     if input_spec.startswith(("http://", "https://")):
@@ -204,8 +209,9 @@ def build_ffmpeg_audio_cmd(
     lp = min(2000, int(sample_rate * 0.42))
     af = (
         f"highpass=f=180,lowpass=f={lp},"
-        "acompressor=threshold=0.14:ratio=4:attack=4:release=70:makeup=1.8,"
-        "alimiter=limit=0.92"
+        "acompressor=threshold=0.06:ratio=8:attack=2:release=60:makeup=4.0,"
+        "dynaudnorm=f=120:g=7:p=0.92,"
+        "alimiter=limit=0.95"
     )
     cmd = ["ffmpeg", "-loglevel", "error"]
     if input_spec.startswith(("http://", "https://")):
@@ -278,8 +284,8 @@ def main() -> None:
                         help="Video mode (default: shade 80x50 4-level grayscale)")
     parser.add_argument("--hires-style", choices=["clean", "wide", "dither"], default="wide",
                         help="Hires encoding style for hires* modes (default: wide)")
-    parser.add_argument("--brightness", type=float, default=1.1,
-                        help="Luma brightness multiplier for hires* modes (default: 1.1)")
+    parser.add_argument("--brightness", type=float, default=1.35,
+                        help="Gamma/brightness lift for ALL modes (helps dark games/movies; default: 1.35)")
     parser.add_argument("--attr-deadband", type=int, default=18,
                         help="Per-cell $4000 color hysteresis in hires-gray/color delta mode (default: 18)")
     parser.add_argument("--full-frame", action="store_true",
@@ -296,7 +302,7 @@ def main() -> None:
     parser.add_argument("--no-audio", action="store_true", help="Disable 4-bit DIGI_PCM audio")
     parser.add_argument("--audio-rate", type=int, default=3600,
                         help="4-bit digi sample rate in Hz (1500..6000, default: 3600)")
-    parser.add_argument("--gain", type=float, default=1.0, help="Audio gain multiplier (default: 1.0)")
+    parser.add_argument("--gain", type=float, default=1.8, help="Audio gain multiplier for 4-bit digi (default: 1.8)")
     parser.add_argument("--pkt-delay-us", type=int, default=85, help="Open-loop pacing delay us/byte (no-ack)")
     parser.add_argument("--no-ack", action="store_true", help="Disable ACK_REQ flow control")
     parser.add_argument("--test-pattern", action="store_true", help="Stream synthetic test video/audio (no URL needed)")
@@ -369,7 +375,7 @@ def main() -> None:
                 stdout=subprocess.PIPE,
             )
             vid_proc = subprocess.Popen(
-                build_ffmpeg_video_cmd("pipe:0", args.mode, target_fps, args.crop_43, None, args.duration),
+                build_ffmpeg_video_cmd("pipe:0", args.mode, target_fps, args.crop_43, None, args.duration, brightness=args.brightness),
                 stdin=ytv_proc.stdout,
                 stdout=subprocess.PIPE,
                 bufsize=v_bytes,
@@ -378,7 +384,7 @@ def main() -> None:
             ytv_proc.stdout.close()
         else:
             vid_proc = subprocess.Popen(
-                build_ffmpeg_video_cmd(args.source, args.mode, target_fps, args.crop_43, args.start, args.duration),
+                build_ffmpeg_video_cmd(args.source, args.mode, target_fps, args.crop_43, args.start, args.duration, brightness=args.brightness),
                 stdout=subprocess.PIPE,
                 bufsize=v_bytes,
             )
@@ -521,11 +527,11 @@ def main() -> None:
                 if raw_v is not None:
                     if args.full_frame and args.mode in ("hires", "hires-gray", "hires-color"):
                         if args.mode == "hires-color":
-                            ff_bmp, ff_scr = encode_hires_color_frame(raw_v, style=args.hires_style, brightness=args.brightness, cell_diff_bits=0)
+                            ff_bmp, ff_scr = encode_hires_color_frame(raw_v, style=args.hires_style, brightness=1.0, cell_diff_bits=0)
                         elif args.mode == "hires-gray":
-                            ff_bmp, ff_scr = encode_hires_gray_frame(raw_v, style=args.hires_style, brightness=args.brightness, cell_diff_bits=0)
+                            ff_bmp, ff_scr = encode_hires_gray_frame(raw_v, style=args.hires_style, brightness=1.0, cell_diff_bits=0)
                         else:
-                            ff_bmp = encode_hires_frame(raw_v, style=args.hires_style, thresh_state=thresh_state, brightness=args.brightness, cell_diff_bits=0)
+                            ff_bmp = encode_hires_frame(raw_v, style=args.hires_style, thresh_state=thresh_state, brightness=1.0, cell_diff_bits=0)
                             ff_scr = bytes([((args.color & 0x0F) << 4)]) * 1000
                         full_bank_idx ^= 1
                         ff_obj = C64BitmapFrame(mode="hires", bitmap=ff_bmp, screen=ff_scr, color_ram=None, bg_color=0)
@@ -544,7 +550,7 @@ def main() -> None:
                         prev_raw_v = raw_v
                         parity = (frame & 1) if (args.interlace and prev_encoded is not None) else None
                         enc_fn = encode_hires_gray_frame if args.mode == "hires-gray" else encode_hires_color_frame
-                        enc, scr_attr = enc_fn(smooth_v, prev_encoded, prev_screen, style=args.hires_style, interlace_parity=parity, brightness=args.brightness, attr_deadband=args.attr_deadband)
+                        enc, scr_attr = enc_fn(smooth_v, prev_encoded, prev_screen, style=args.hires_style, interlace_parity=parity, brightness=1.0, attr_deadband=args.attr_deadband)
                         a_ch, prev_screen, _, _ = build_delta_chunks(HIRES_SCR_ADDR, scr_attr, prev_screen, max_bytes=450)
                         b_budget = max(400, max_vid_bytes - sum(len(c) for c in a_ch))
                         if prev_encoded is None or args.no_xor:
@@ -559,7 +565,7 @@ def main() -> None:
                         vid_chunks = a_ch + b_ch
                     else:  # mono hires
                         parity = (frame & 1) if (args.interlace and prev_encoded is not None) else None
-                        enc = encode_hires_frame(raw_v, prev_encoded, style=args.hires_style, thresh_state=thresh_state, interlace_parity=parity, brightness=args.brightness)
+                        enc = encode_hires_frame(raw_v, prev_encoded, style=args.hires_style, thresh_state=thresh_state, interlace_parity=parity, brightness=1.0)
                         if prev_encoded is None or args.no_xor:
                             vid_chunks, prev_encoded, _, _ = build_hires_cell_chunks(base_addr, enc, prev_encoded, max_bytes=max_vid_bytes)
                         else:
