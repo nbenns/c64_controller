@@ -493,6 +493,7 @@ def main() -> None:
 
         # Three-stage DIGI_PCM prime (~480 B = ~200-300 ms cushion, half of the 1 KB C64 ring buffer)
         # sent BEFORE setting custom CIA2 Timer A rate so engine.prg doesn't reset $DD04/$DD05.
+        eff_gain = 1.0 if args.test_pattern else args.gain
         tone_state = [0.0, 0]
         if not args.no_audio:
             primed = 0
@@ -507,7 +508,7 @@ def main() -> None:
                         raw_a = aud_q.get(timeout=0.2)
                     except queue.Empty:
                         continue
-                sock.sendto(build_packet(seq, [chunk_digi_pcm(pack_u8_to_digi4(raw_a, gain=args.gain))]), target)
+                sock.sendto(build_packet(seq, [chunk_digi_pcm(pack_u8_to_digi4(raw_a, gain=eff_gain))]), target)
                 seq = (seq + 1) & 0xFF
                 time.sleep(0.020)
                 if primed == 0:
@@ -558,7 +559,7 @@ def main() -> None:
                     except queue.Empty:
                         raw_a = None
                 if raw_a:
-                    aud_chunk = chunk_digi_pcm(pack_u8_to_digi4(raw_a, gain=args.gain))
+                    aud_chunk = chunk_digi_pcm(pack_u8_to_digi4(raw_a, gain=eff_gain))
                     stat_aud_sent += 1
                     next_a += audio_dt
                     if next_a < now - 0.50:
