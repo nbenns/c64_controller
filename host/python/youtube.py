@@ -20,6 +20,7 @@ Usage:
 """
 
 import argparse
+import math
 import os
 import queue
 import shutil
@@ -251,6 +252,19 @@ def get_ytdlp_title(source: str) -> str:
     return source
 
 
+def pack_soft_digi4(pcm_u8: bytes, gain: float = 2.2) -> bytes:
+    """DC-center and soft-limit (tanh) before 4-bit packing for clean 8580 SID playback."""
+    if gain <= 1.05:
+        return pack_u8_to_digi4(pcm_u8, gain=gain)
+    mean = sum(pcm_u8) / max(1, len(pcm_u8))
+    scale = gain / 120.0
+    shaped = bytes(
+        max(0, min(255, int(round(128.0 + 120.0 * math.tanh((b - mean) * scale)))))
+        for b in pcm_u8
+    )
+    return pack_u8_to_digi4(shaped, gain=1.0)
+
+
 def run_self_tests() -> None:
     print("[yt-test] Verifying YouTube URL parser, ffmpeg builders & all C64 video modes...")
     assert is_youtube_or_page_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
@@ -278,6 +292,10 @@ def run_self_tests() -> None:
         assert len(raw) == w * h * (3 if pix == "rgb24" else 1), f"bad frame size for {mode}"
         init_pkts, _ = build_video_init_packets(mode, 1, 0)
         assert init_pkts and all(len(p) <= MAX_UCI_PACKET_BYTES for p in init_pkts)
+    # Soft tanh limiter packs 256 samples -> 128 pairs without hard clipping
+    test_pcm = bytes([0, 128, 255, 128] * 64)
+    sp = pack_soft_digi4(test_pcm, gain=2.5)
+    assert len(sp) == 128
     print("[yt-test] URL parsing, ffmpeg cmds & all 6 modes: PASSED!")
 
 
@@ -508,7 +526,7 @@ def main() -> None:
                         raw_a = aud_q.get(timeout=0.2)
                     except queue.Empty:
                         continue
-                sock.sendto(build_packet(seq, [chunk_digi_pcm(pack_u8_to_digi4(raw_a, gain=eff_gain))]), target)
+                sock.sendto(build_packet(seq, [chunk_digi_pcm(pack_soft_digi4(raw_a, gain=eff_gain))]), target)
                 seq = (seq + 1) & 0xFF
                 time.sleep(0.020)
                 if primed == 0:
@@ -559,7 +577,7 @@ def main() -> None:
                     except queue.Empty:
                         raw_a = None
                 if raw_a:
-                    aud_chunk = chunk_digi_pcm(pack_u8_to_digi4(raw_a, gain=eff_gain))
+                    aud_chunk = chunk_digi_pcm(pack_soft_digi4(raw_a, gain=eff_gain))
                     stat_aud_sent += 1
                     next_a += audio_dt
                     if next_a < now - 0.50:
