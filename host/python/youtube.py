@@ -284,8 +284,8 @@ def main() -> None:
                         help="Video mode (default: shade 80x50 4-level grayscale)")
     parser.add_argument("--hires-style", choices=["clean", "wide", "dither"], default="wide",
                         help="Hires encoding style for hires* modes (default: wide)")
-    parser.add_argument("--brightness", type=float, default=1.35,
-                        help="Gamma/brightness lift for ALL modes (helps dark games/movies; default: 1.35)")
+    parser.add_argument("--brightness", type=float, default=1.0,
+                        help="Gamma/brightness lift for ALL modes (e.g. 1.35 for dark games; default: 1.0)")
     parser.add_argument("--attr-deadband", type=int, default=18,
                         help="Per-cell $4000 color hysteresis in hires-gray/color delta mode (default: 18)")
     parser.add_argument("--full-frame", action="store_true",
@@ -302,7 +302,7 @@ def main() -> None:
     parser.add_argument("--no-audio", action="store_true", help="Disable 4-bit DIGI_PCM audio")
     parser.add_argument("--audio-rate", type=int, default=3600,
                         help="4-bit digi sample rate in Hz (1500..6000, default: 3600)")
-    parser.add_argument("--gain", type=float, default=1.8, help="Audio gain multiplier for 4-bit digi (default: 1.8)")
+    parser.add_argument("--gain", type=float, default=1.4, help="Audio gain multiplier for 4-bit digi (default: 1.4)")
     parser.add_argument("--pkt-delay-us", type=int, default=85, help="Open-loop pacing delay us/byte (no-ack)")
     parser.add_argument("--no-ack", action="store_true", help="Disable ACK_REQ flow control")
     parser.add_argument("--test-pattern", action="store_true", help="Stream synthetic test video/audio (no URL needed)")
@@ -347,7 +347,8 @@ def main() -> None:
 
     w, h, pix = mode_geometry(args.mode)
     v_bytes = w * h * (3 if pix == "rgb24" else 1)
-    aud_samples_per_pkt = (sample_rate // 20) & ~1
+    # 100 ms audio chunks (180 B packed at 3600 Hz) keep the 1 KB C64 ring buffer smoothly cushioned
+    aud_samples_per_pkt = (sample_rate // 10) & ~1
     base_addr = QUARTER_SCR_ADDR if args.mode in ("shade", "quarter") else COLOR_RAM_ADDR if args.mode == "color" else HIRES_BMP_ADDR
     max_vid_bytes = 1200 if args.mode in ("shade", "quarter", "color") else 1400
 
@@ -356,7 +357,7 @@ def main() -> None:
     target = client.target
     stop_evt = threading.Event()
     vid_q: queue.Queue = queue.Queue(maxsize=2)
-    aud_q: queue.Queue = queue.Queue(maxsize=8)
+    aud_q: queue.Queue = queue.Queue(maxsize=16)
     ytv_proc: subprocess.Popen | None = None
     yta_proc: subprocess.Popen | None = None
     vid_proc: subprocess.Popen | None = None
@@ -449,25 +450,28 @@ def main() -> None:
                 time.sleep(0.004)
             print(f"[yt] ACK flow control: {'ACTIVE' if ack_active else 'OFF (paced)'}")
 
-        # Prime DIGI_PCM before setting custom CIA2 Timer A sample rate (don't crash if stream ends early)
+        # Two-stage DIGI_PCM prime (~200 ms cushion) BEFORE setting custom CIA2 Timer A rate
         tone_state = [0.0, 0]
         if not args.no_audio:
-            raw_a = None
-            if args.test_pattern:
-                raw_a = generate_test_tone_u8(aud_samples_per_pkt, sample_rate, tone_state)
-            else:
-                p_deadline = time.monotonic() + 8.0
-                while time.monotonic() < p_deadline and not aud_eof.is_set():
+            primed = 0
+            p_deadline = time.monotonic() + 8.0
+            while primed < 2 and time.monotonic() < p_deadline:
+                if args.test_pattern:
+                    raw_a = generate_test_tone_u8(aud_samples_per_pkt, sample_rate, tone_state)
+                else:
+                    if aud_eof.is_set() and aud_q.empty():
+                        break
                     try:
                         raw_a = aud_q.get(timeout=0.2)
-                        break
                     except queue.Empty:
                         continue
-            if raw_a:
                 sock.sendto(build_packet(seq, [chunk_digi_pcm(pack_u8_to_digi4(raw_a, gain=args.gain))]), target)
                 seq = (seq + 1) & 0xFF
-                sock.sendto(build_packet(seq, [rate_chunk]), target)
-                seq = (seq + 1) & 0xFF
+                if primed == 0:
+                    sock.sendto(build_packet(seq, [rate_chunk]), target)
+                    seq = (seq + 1) & 0xFF
+                time.sleep(0.015)
+                primed += 1
 
         prev_encoded: bytes | None = None
         prev_screen: bytes | None = None
@@ -511,7 +515,7 @@ def main() -> None:
                 if raw_a:
                     aud_chunk = chunk_digi_pcm(pack_u8_to_digi4(raw_a, gain=args.gain))
                 next_a += audio_dt
-                if next_a < now - 0.15:
+                if next_a < now - 0.40:
                     next_a = now
 
             vid_chunks: list[bytes] = []
