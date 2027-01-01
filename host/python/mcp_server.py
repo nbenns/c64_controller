@@ -794,11 +794,16 @@ def call_tool(state: C64McpState, name: str, args: dict[str, Any] | None) -> dic
             else:
                 raise ValueError(f"Unknown TTS engine: {engine!r}")
 
-            lp = min(2600, int(rate_hz * 0.44))
+            lp = min(2200, int(rate_hz * 0.42))
             res = subprocess.run(
                 [
                     "ffmpeg", "-loglevel", "error", "-y", "-i", wav_path,
-                    "-af", f"highpass=f=200,lowpass=f={lp},acompressor=threshold=0.08:ratio=8:attack=2:release=50:makeup=3.5,dynaudnorm=f=75:g=5,alimiter=limit=0.95",
+                    "-af", (
+                        f"highpass=f=220,lowpass=f={lp},"
+                        "agate=threshold=0.02:ratio=4:attack=3:release=80,"
+                        "acompressor=threshold=0.14:ratio=4:attack=4:release=70:makeup=1.8,"
+                        "alimiter=limit=0.92"
+                    ),
                     "-ac", "1", "-ar", str(rate_hz), "-f", "u8", "-",
                 ],
                 check=True,
@@ -812,9 +817,11 @@ def call_tool(state: C64McpState, name: str, args: dict[str, Any] | None) -> dic
         pcm_u8 = res.stdout
         if len(pcm_u8) < 2:
             raise ValueError("TTS produced no audio")
-        # Remove DC offset and drive 4-bit dynamic range cleanly (loud + intelligible!)
+        # Remove DC offset and peak-normalize cleanly (prevents 4-bit clipping noise)
         mean = sum(pcm_u8) / len(pcm_u8)
-        centered = bytes(max(0, min(255, int(round((b - mean) * gain + 128)))) for b in pcm_u8)
+        peak = max((abs(b - mean) for b in pcm_u8), default=0.0)
+        scale = min(4.0, (116.0 * (gain / 1.8)) / peak) if peak >= 1.0 else 0.0
+        centered = bytes(max(0, min(255, int(round((b - mean) * scale + 128)))) for b in pcm_u8)
         packed = pack_u8_to_digi4(centered, gain=1.0)
         dur_s = len(packed) * 2 / rate_hz
 

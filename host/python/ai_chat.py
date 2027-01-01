@@ -504,15 +504,24 @@ def _pick_tts_engine(preferred: str = "auto") -> str | None:
     return None
 
 
+def _peak_normalize_u8(pcm_u8: bytes, target_amp: float = 116.0) -> bytes:
+    """Remove DC offset and peak-normalize to target_amp around 128 (zero hard clipping)."""
+    mean = sum(pcm_u8) / len(pcm_u8)
+    peak = max((abs(b - mean) for b in pcm_u8), default=0.0)
+    if peak < 1.0:
+        return bytes([128] * len(pcm_u8))
+    scale = min(4.0, target_amp / peak)
+    return bytes(max(0, min(255, int(round((b - mean) * scale + 128.0)))) for b in pcm_u8)
+
+
 def _speak_async(
     text: str,
     c64: C64Session,
-    rate_hz: int = 5500,
+    rate_hz: int = 4800,
     engine: str = "auto",
     voice: str = "",
-    gain: float = 1.8,
 ) -> None:
-    """Synthesize clear, filtered C64 SID DIGI_PCM speech (prefers flite + ffmpeg mastering)."""
+    """Synthesize clean, crackle-free C64 SID DIGI_PCM speech with wall-clock pacing."""
     chosen = _pick_tts_engine(engine)
     ffmpeg = shutil.which("ffmpeg")
     if not chosen or not ffmpeg:
@@ -543,14 +552,16 @@ def _speak_async(
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
-            lp = min(2600, int(rate_hz * 0.44))
+            # Gentle gate suppresses silent-pause hiss; soft comp + limiter avoids 4-bit clipping
+            lp = min(2200, int(rate_hz * 0.42))
             pcm_u8 = subprocess.check_output(
                 [
                     ffmpeg, "-loglevel", "error", "-y", "-i", wav_path,
                     "-af", (
-                        f"highpass=f=200,lowpass=f={lp},"
-                        "acompressor=threshold=0.08:ratio=8:attack=2:release=50:makeup=3.5,"
-                        "dynaudnorm=f=75:g=5,alimiter=limit=0.95"
+                        f"highpass=f=220,lowpass=f={lp},"
+                        "agate=threshold=0.02:ratio=4:attack=3:release=80,"
+                        "acompressor=threshold=0.14:ratio=4:attack=4:release=70:makeup=1.8,"
+                        "alimiter=limit=0.92"
                     ),
                     "-f", "u8", "-ac", "1", "-ar", str(rate_hz), "-",
                 ],
@@ -562,21 +573,36 @@ def _speak_async(
                 os.unlink(wav_path)
         if len(pcm_u8) < 2:
             return
-        # Remove DC offset and drive the full 4-bit SID dynamic range cleanly
-        mean = sum(pcm_u8) / len(pcm_u8)
-        centered = bytes(max(0, min(255, int(round((b - mean) * gain + 128)))) for b in pcm_u8)
+        centered = _peak_normalize_u8(pcm_u8, target_amp=116.0)
         packed = pack_u8_to_digi4(centered, gain=1.0)
         if not packed:
             return
-        # CRITICAL: send first DIGI_PCM chunk BEFORE set_digi_rate() so engine.prg doesn't reset $DD04/$DD05!
-        first = packed[: min(180, len(packed))]
-        c64.send_chunks([chunk_digi_pcm(first)])
+        # CRITICAL: start DIGI_PCM FIRST so engine.prg doesn't reset $DD04/$DD05 back to 3576 Hz!
+        pos = 0
+        prime = packed[: min(180, len(packed))]
+        c64.send_chunks([chunk_digi_pcm(prime)])
+        pos += len(prime)
         c64.set_digi_rate(rate_hz)
-        time.sleep(max(0.012, len(first) * 2 / rate_hz - 0.03))
-        for off in range(len(first), len(packed), 240):
-            seg = packed[off : off + 240]
+        time.sleep(0.012)
+        if pos < len(packed):
+            p2 = packed[pos : pos + 180]
+            c64.send_chunks([chunk_digi_pcm(p2)])
+            pos += len(p2)
+            time.sleep(0.012)
+        # Exact wall-clock pacing (160 B chunks) prevents ring-buffer overflow & underrun pops
+        t0 = time.monotonic()
+        sent = 0
+        step = 160
+        while pos < len(packed):
+            seg = packed[pos : pos + step]
             c64.send_chunks([chunk_digi_pcm(seg)])
-            time.sleep(max(0.02, len(seg) * 2 / rate_hz - 0.015))
+            pos += len(seg)
+            sent += len(seg)
+            rem = (t0 + (sent * 2) / rate_hz) - time.monotonic()
+            if rem > 0:
+                time.sleep(rem)
+        time.sleep(min(0.45, (360 * 2) / rate_hz + 0.05))
+        c64.stop_digi()
     except Exception:
         pass
 
@@ -645,7 +671,9 @@ def run_self_tests() -> None:
     assert warn_txt == "__OPENCODE_WARN__:overloaded"
     assert parse_opencode_json_line("PLAIN FALLBACK") == (None, "PLAIN FALLBACK")
 
-    # 4. Command builder
+    # 4. Command builder & peak normalization (no clipping)
+    norm = _peak_normalize_u8(bytes([100, 128, 200, 128]), target_amp=116.0)
+    assert max(norm) <= 244 and min(norm) >= 12
     cmd = build_opencode_cmd("hi", session_id="ses_1", model="google/gemini-2.5-flash", standalone=True)
     assert cmd[:4] == ["opencode", "run", "--format", "json"] and "--standalone" in cmd and "--session" in cmd
     print("[ai-chat-test] Key decoder, 40x25 UI diffs, NDJSON parser & cmd builder: PASSED!")
@@ -668,8 +696,8 @@ def main() -> None:
                         help="TTS engine (default: auto -> prefers flite over robotic espeak-ng)")
     parser.add_argument("--tts-voice", default="",
                         help="Voice name (flite: slt, rms, awb, kal16; espeak-ng: en-us, en-gb, etc.)")
-    parser.add_argument("--voice-rate", type=int, default=5500,
-                        help="DIGI_PCM sample rate in Hz (1500..6000, default: 5500)")
+    parser.add_argument("--voice-rate", type=int, default=4800,
+                        help="DIGI_PCM sample rate in Hz (1500..6000, default: 4800)")
     parser.add_argument("--no-sound", action="store_true", help="Disable keyboard click & chime SFX")
     parser.add_argument("--dry-run", action="store_true", help="Do not transmit UDP packets")
     parser.add_argument("--test", action="store_true", help="Run automated self-tests")
