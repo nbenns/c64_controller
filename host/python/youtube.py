@@ -461,6 +461,12 @@ def main() -> None:
                 time.sleep(0.004)
             print(f"[yt] ACK flow control: {'ACTIVE' if ack_active else 'OFF (paced)'}")
 
+        # Wait briefly for the first video frame before priming audio so A/V start in sync at t=0
+        if not args.test_pattern:
+            v_wait = time.monotonic() + 10.0
+            while vid_q.empty() and not vid_eof.is_set() and time.monotonic() < v_wait:
+                time.sleep(0.02)
+
         # Two-stage DIGI_PCM prime (~200 ms cushion) BEFORE setting custom CIA2 Timer A rate
         tone_state = [0.0, 0]
         if not args.no_audio:
