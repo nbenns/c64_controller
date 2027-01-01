@@ -23,6 +23,7 @@ import argparse
 import os
 import queue
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -384,12 +385,17 @@ def main() -> None:
             ytv_proc = subprocess.Popen(
                 build_ytdlp_video_cmd(args.source, max_height=args.max_height, start=args.start, cookies_from_browser=args.cookies_from_browser, temp_dir=ytv_tmp),
                 stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                cwd=ytv_tmp,
+                start_new_session=True,
             )
             vid_proc = subprocess.Popen(
                 build_ffmpeg_video_cmd("pipe:0", args.mode, target_fps, args.crop_43, None, args.duration, brightness=args.brightness),
                 stdin=ytv_proc.stdout,
                 stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
                 bufsize=v_bytes,
+                start_new_session=True,
             )
             assert ytv_proc.stdout is not None
             ytv_proc.stdout.close()
@@ -398,6 +404,7 @@ def main() -> None:
                 build_ffmpeg_video_cmd(args.source, args.mode, target_fps, args.crop_43, args.start, args.duration, brightness=args.brightness),
                 stdout=subprocess.PIPE,
                 bufsize=v_bytes,
+                start_new_session=True,
             )
         threading.Thread(target=reader_with_eof, args=(vid_proc, v_bytes, vid_q, vid_eof, True), daemon=True).start()
 
@@ -407,12 +414,17 @@ def main() -> None:
                 yta_proc = subprocess.Popen(
                     build_ytdlp_audio_cmd(args.source, start=args.start, cookies_from_browser=args.cookies_from_browser, temp_dir=yta_tmp),
                     stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    cwd=yta_tmp,
+                    start_new_session=True,
                 )
                 aud_proc = subprocess.Popen(
                     build_ffmpeg_audio_cmd("pipe:0", sample_rate, None, args.duration),
                     stdin=yta_proc.stdout,
                     stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
                     bufsize=aud_samples_per_pkt,
+                    start_new_session=True,
                 )
                 assert yta_proc.stdout is not None
                 yta_proc.stdout.close()
@@ -421,6 +433,7 @@ def main() -> None:
                     build_ffmpeg_audio_cmd(args.source, sample_rate, args.start, args.duration),
                     stdout=subprocess.PIPE,
                     bufsize=aud_samples_per_pkt,
+                    start_new_session=True,
                 )
             threading.Thread(target=reader_with_eof, args=(aud_proc, aud_samples_per_pkt, aud_q, aud_eof, False), daemon=True).start()
         else:
@@ -676,11 +689,17 @@ def main() -> None:
         stop_evt.set()
         for proc in (vid_proc, aud_proc, ytv_proc, yta_proc):
             if proc is not None and proc.poll() is None:
-                proc.terminate()
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except OSError:
+                    proc.terminate()
                 try:
                     proc.wait(timeout=1.0)
                 except subprocess.TimeoutExpired:
-                    proc.kill()
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        proc.kill()
         for td in (ytv_tmp, yta_tmp):
             if td:
                 shutil.rmtree(td, ignore_errors=True)
