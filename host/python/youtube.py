@@ -367,7 +367,7 @@ def main() -> None:
     parser.add_argument("--audio-only", action="store_true", help="Stream audio only (skips video init & frames for isolation testing)")
     parser.add_argument("--audio-rate", type=int, default=5000,
                         help="4-bit digi sample rate in Hz (1500..6000, default: 5000 bright voice; 0 = native 3576/3445)")
-    parser.add_argument("--gain", type=float, default=1.0, help="Audio gain multiplier for 4-bit digi (default: 1.0)")
+    parser.add_argument("--gain", type=float, default=2.5, help="Audio gain multiplier for 4-bit digi (default: 2.5, soft tanh)")
     parser.add_argument("--pkt-delay-us", type=int, default=85, help="Open-loop pacing delay us/byte (no-ack)")
     parser.add_argument("--no-ack", action="store_true", help="Disable ACK_REQ flow control")
     parser.add_argument("--test-pattern", action="store_true", help="Stream synthetic test video/audio (no URL needed)")

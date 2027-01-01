@@ -571,7 +571,7 @@ python3 -m host.python.youtube --host <C64_IP> --ntsc clip.mp4
 | `--no-audio` | off | Disable `DIGI_PCM` audio |
 | `--audio-only` | off | Stream audio only (blanks screen `$D011=$0B` for zero VIC badline jitter) |
 | `--audio-rate` | `5000` | 4-bit digi sample rate in Hz (`1500..6000`, `5000` = bright `2.2 kHz` voice; `0` = native `3576`/`3445`) |
-| `--gain` | `1.0` | Audio gain multiplier for 4-bit digi |
+| `--gain` | `2.5` | Audio gain multiplier for 4-bit digi (soft `tanh` limiter) |
 | `--pkt-delay-us` | `85` | Open-loop pacing delay µs/byte (when `--no-ack`) |
 | `--no-ack` | off | Disable `ACK_REQ` flow control |
 | `--test-pattern` | off | Stream synthetic video/audio without a URL |
