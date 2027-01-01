@@ -308,6 +308,7 @@ def main() -> None:
     parser.add_argument("--max-height", type=int, default=360, help="Max yt-dlp source height (default: 360)")
     parser.add_argument("--cookies-from-browser", help="Pass browser cookies to yt-dlp (e.g. firefox, chrome)")
     parser.add_argument("--no-audio", action="store_true", help="Disable 4-bit DIGI_PCM audio")
+    parser.add_argument("--audio-only", action="store_true", help="Stream audio only (skips video init & frames for isolation testing)")
     parser.add_argument("--audio-rate", type=int, default=4800,
                         help="4-bit digi sample rate in Hz (1500..6000, default: 4800)")
     parser.add_argument("--gain", type=float, default=1.2, help="Audio gain multiplier for 4-bit digi (default: 1.2)")
@@ -320,6 +321,9 @@ def main() -> None:
     if args.test:
         run_self_tests()
         return
+
+    if args.audio_only and args.no_audio:
+        parser.error("Cannot combine --audio-only and --no-audio")
 
     if not args.test_pattern and not args.source:
         parser.error("Provide a YouTube URL / video file path (or pass --test-pattern / --test)")
@@ -380,33 +384,36 @@ def main() -> None:
         eof_evt.set()
 
     if not args.test_pattern:
-        if use_ytdlp:
-            ytv_tmp = tempfile.mkdtemp(prefix="c64_ytv_")
-            ytv_proc = subprocess.Popen(
-                build_ytdlp_video_cmd(args.source, max_height=args.max_height, start=args.start, cookies_from_browser=args.cookies_from_browser, temp_dir=ytv_tmp),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                cwd=ytv_tmp,
-                start_new_session=True,
-            )
-            vid_proc = subprocess.Popen(
-                build_ffmpeg_video_cmd("pipe:0", args.mode, target_fps, args.crop_43, None, args.duration, brightness=args.brightness),
-                stdin=ytv_proc.stdout,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                bufsize=v_bytes,
-                start_new_session=True,
-            )
-            assert ytv_proc.stdout is not None
-            ytv_proc.stdout.close()
+        if not args.audio_only:
+            if use_ytdlp:
+                ytv_tmp = tempfile.mkdtemp(prefix="c64_ytv_")
+                ytv_proc = subprocess.Popen(
+                    build_ytdlp_video_cmd(args.source, max_height=args.max_height, start=args.start, cookies_from_browser=args.cookies_from_browser, temp_dir=ytv_tmp),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    cwd=ytv_tmp,
+                    start_new_session=True,
+                )
+                vid_proc = subprocess.Popen(
+                    build_ffmpeg_video_cmd("pipe:0", args.mode, target_fps, args.crop_43, None, args.duration, brightness=args.brightness),
+                    stdin=ytv_proc.stdout,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    bufsize=v_bytes,
+                    start_new_session=True,
+                )
+                assert ytv_proc.stdout is not None
+                ytv_proc.stdout.close()
+            else:
+                vid_proc = subprocess.Popen(
+                    build_ffmpeg_video_cmd(args.source, args.mode, target_fps, args.crop_43, args.start, args.duration, brightness=args.brightness),
+                    stdout=subprocess.PIPE,
+                    bufsize=v_bytes,
+                    start_new_session=True,
+                )
+            threading.Thread(target=reader_with_eof, args=(vid_proc, v_bytes, vid_q, vid_eof, True), daemon=True).start()
         else:
-            vid_proc = subprocess.Popen(
-                build_ffmpeg_video_cmd(args.source, args.mode, target_fps, args.crop_43, args.start, args.duration, brightness=args.brightness),
-                stdout=subprocess.PIPE,
-                bufsize=v_bytes,
-                start_new_session=True,
-            )
-        threading.Thread(target=reader_with_eof, args=(vid_proc, v_bytes, vid_q, vid_eof, True), daemon=True).start()
+            vid_eof.set()
 
         if not args.no_audio:
             if use_ytdlp:
@@ -443,15 +450,19 @@ def main() -> None:
     opened_tx_sock = False
     region = "NTSC" if args.ntsc else "PAL"
     print(f"[yt] '{title}' -> {target[0]}:{target[1]} ({region})")
-    print(f"[yt] mode={args.mode} ({target_fps} fps, {'full-frame' if args.full_frame else 'deltas'}) "
-          f"audio={'off' if args.no_audio else f'{sample_rate} Hz'} crop43={args.crop_43}")
+    if args.audio_only:
+        print(f"[yt] mode=audio-only audio={sample_rate} Hz (no video init or frames)")
+    else:
+        print(f"[yt] mode={args.mode} ({target_fps} fps, {'full-frame' if args.full_frame else 'deltas'}) "
+              f"audio={'off' if args.no_audio else f'{sample_rate} Hz'} crop43={args.crop_43}")
     print("[yt] Press Ctrl+C to stop.")
 
     try:
-        init_pkts, seq = build_video_init_packets(args.mode, args.color, seq)
-        for p in init_pkts:
-            sock.sendto(p, target)
-            time.sleep(max(0.015, len(p) * 0.00008))
+        if not args.audio_only:
+            init_pkts, seq = build_video_init_packets(args.mode, args.color, seq)
+            for p in init_pkts:
+                sock.sendto(p, target)
+                time.sleep(max(0.015, len(p) * 0.00008))
 
         ack_active = False
         ack_tok = 2
@@ -475,7 +486,7 @@ def main() -> None:
             print(f"[yt] ACK flow control: {'ACTIVE' if ack_active else 'OFF (paced)'}")
 
         # Wait briefly for the first video frame before priming audio so A/V start in sync at t=0
-        if not args.test_pattern:
+        if not args.test_pattern and not args.audio_only:
             v_wait = time.monotonic() + 10.0
             while vid_q.empty() and not vid_eof.is_set() and time.monotonic() < v_wait:
                 time.sleep(0.02)
@@ -564,7 +575,7 @@ def main() -> None:
 
             vid_chunks: list[bytes] = []
             full_pkts: list[bytes] | None = None
-            if now >= next_v and ack_waiting is None:
+            if (not args.audio_only) and now >= next_v and ack_waiting is None:
                 if args.test_pattern:
                     raw_v = generate_test_video(args.mode, frame)
                 else:
