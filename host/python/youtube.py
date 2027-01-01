@@ -215,14 +215,14 @@ def build_ffmpeg_audio_cmd(
     start: str | None = None,
     duration: float = 0.0,
 ) -> list[str]:
-    # Speech-focused radio chain: 24 dB/oct brickwall kills >Nyquist aliases,
-    # agate suppresses quiet background SFX/hiss between words, moderate compressor keeps voice clear.
+    # Keep the 24 dB/oct brickwall that eliminated beeps/boops, relax agate (so soft words
+    # never cut out), and lift speech makeup slightly so quiet syllables stay above 4-bit 1-LSB.
     lp = min(1850, int(sample_rate * 0.43))
     af = (
         f"highpass=f=220:p=2,lowpass=f={lp}:p=2,lowpass=f={lp}:p=2,"
-        "agate=threshold=0.03:ratio=5:attack=4:release=100,"
-        "acompressor=threshold=0.10:ratio=5:attack=5:release=110:makeup=3.2,"
-        "alimiter=limit=0.90"
+        "agate=threshold=0.010:ratio=2:attack=3:release=180,"
+        "acompressor=threshold=0.08:ratio=4:attack=4:release=140:makeup=4.5,"
+        "alimiter=limit=0.92"
     )
     cmd = ["ffmpeg", "-loglevel", "error"]
     if input_spec.startswith(("http://", "https://")):
