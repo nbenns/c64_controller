@@ -492,12 +492,32 @@ def _sid_click(freq_hz: float, ntsc: bool) -> bytes:
     return chunk_sid_frame(bytes(r))
 
 
-def _speak_async(text: str, c64: C64Session, rate_hz: int = 5000) -> None:
-    """Synthesize short TTS via espeak-ng + ffmpeg and stream via DIGI_PCM."""
-    espeak = shutil.which("espeak-ng") or shutil.which("flite")
+def _pick_tts_engine(preferred: str = "auto") -> str | None:
+    if preferred == "flite":
+        return "flite" if shutil.which("flite") else None
+    if preferred == "espeak-ng":
+        return "espeak-ng" if shutil.which("espeak-ng") else None
+    if shutil.which("flite"):
+        return "flite"
+    if shutil.which("espeak-ng"):
+        return "espeak-ng"
+    return None
+
+
+def _speak_async(
+    text: str,
+    c64: C64Session,
+    rate_hz: int = 5500,
+    engine: str = "auto",
+    voice: str = "",
+    gain: float = 1.8,
+) -> None:
+    """Synthesize clear, filtered C64 SID DIGI_PCM speech (prefers flite + ffmpeg mastering)."""
+    chosen = _pick_tts_engine(engine)
     ffmpeg = shutil.which("ffmpeg")
-    if not espeak or not ffmpeg:
+    if not chosen or not ffmpeg:
         return
+    rate_hz = max(1500, min(6000, int(rate_hz)))
     clean = sanitize_ascii(text).replace("\n", " ").strip()[:320]
     if not clean:
         return
@@ -505,26 +525,55 @@ def _speak_async(text: str, c64: C64Session, rate_hz: int = 5000) -> None:
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
             wav_path = tmp.name
         try:
-            if os.path.basename(espeak) == "espeak-ng":
-                subprocess.run([espeak, "-s", "145", "-p", "45", "-w", wav_path, clean], check=True, timeout=10)
+            if chosen == "flite":
+                flite_voice = voice or "slt"
+                subprocess.run(
+                    ["flite", "-voice", flite_voice, "-t", clean, "-o", wav_path],
+                    check=True,
+                    timeout=10,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
             else:
-                subprocess.run([espeak, "-t", clean, "-o", wav_path], check=True, timeout=10)
-            pcm = subprocess.check_output(
-                [ffmpeg, "-loglevel", "error", "-i", wav_path, "-f", "u8", "-ac", "1", "-ar", str(rate_hz), "-"],
+                espeak_voice = voice or "en-us"
+                subprocess.run(
+                    ["espeak-ng", "-v", espeak_voice, "-s", "130", "-p", "42", "-a", "200", "-w", wav_path, clean],
+                    check=True,
+                    timeout=10,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            lp = min(2600, int(rate_hz * 0.44))
+            pcm_u8 = subprocess.check_output(
+                [
+                    ffmpeg, "-loglevel", "error", "-y", "-i", wav_path,
+                    "-af", (
+                        f"highpass=f=200,lowpass=f={lp},"
+                        "acompressor=threshold=0.08:ratio=8:attack=2:release=50:makeup=3.5,"
+                        "dynaudnorm=f=75:g=5,alimiter=limit=0.95"
+                    ),
+                    "-f", "u8", "-ac", "1", "-ar", str(rate_hz), "-",
+                ],
                 timeout=10,
+                stderr=subprocess.DEVNULL,
             )
         finally:
             if os.path.exists(wav_path):
                 os.unlink(wav_path)
-        packed = pack_u8_to_digi4(pcm, gain=1.7)
+        if len(pcm_u8) < 2:
+            return
+        # Remove DC offset and drive the full 4-bit SID dynamic range cleanly
+        mean = sum(pcm_u8) / len(pcm_u8)
+        centered = bytes(max(0, min(255, int(round((b - mean) * gain + 128)))) for b in pcm_u8)
+        packed = pack_u8_to_digi4(centered, gain=1.0)
         if not packed:
             return
-        # Always send first DIGI_PCM chunk BEFORE set_digi_rate()!
-        first = packed[:240]
+        # CRITICAL: send first DIGI_PCM chunk BEFORE set_digi_rate() so engine.prg doesn't reset $DD04/$DD05!
+        first = packed[: min(180, len(packed))]
         c64.send_chunks([chunk_digi_pcm(first)])
         c64.set_digi_rate(rate_hz)
-        time.sleep(max(0.02, len(first) * 2 / rate_hz - 0.03))
-        for off in range(240, len(packed), 240):
+        time.sleep(max(0.012, len(first) * 2 / rate_hz - 0.03))
+        for off in range(len(first), len(packed), 240):
             seg = packed[off : off + 240]
             c64.send_chunks([chunk_digi_pcm(seg)])
             time.sleep(max(0.02, len(seg) * 2 / rate_hz - 0.015))
@@ -615,6 +664,12 @@ def main() -> None:
     parser.add_argument("--standalone", action="store_true", help="Use a private standalone OpenCode server")
     parser.add_argument("--no-hint", action="store_true", help="Send prompts verbatim without the 40-col ASCII hint")
     parser.add_argument("--voice", action="store_true", help="Speak AI replies aloud via C64 SID DIGI_PCM (toggle F5)")
+    parser.add_argument("--voice-engine", choices=["auto", "flite", "espeak-ng"], default="auto",
+                        help="TTS engine (default: auto -> prefers flite over robotic espeak-ng)")
+    parser.add_argument("--tts-voice", default="",
+                        help="Voice name (flite: slt, rms, awb, kal16; espeak-ng: en-us, en-gb, etc.)")
+    parser.add_argument("--voice-rate", type=int, default=5500,
+                        help="DIGI_PCM sample rate in Hz (1500..6000, default: 5500)")
     parser.add_argument("--no-sound", action="store_true", help="Disable keyboard click & chime SFX")
     parser.add_argument("--dry-run", action="store_true", help="Do not transmit UDP packets")
     parser.add_argument("--test", action="store_true", help="Run automated self-tests")
@@ -817,7 +872,13 @@ def main() -> None:
                             ui.status = "SPEAK"
                             ui.status_col = COL_CYAN
                             _flush_chunks(c64, ui.build_diff_chunks(), args.dry_run)
-                            _speak_async(reply, c64)
+                            _speak_async(
+                                reply,
+                                c64,
+                                rate_hz=args.voice_rate,
+                                engine=args.voice_engine,
+                                voice=args.tts_voice,
+                            )
                             ui.status = "READY"
                             ui.status_col = COL_LT_GREEN
                         c64.send_chunks([chunk_mem_write(0xD020, bytes([COL_BLUE]))])

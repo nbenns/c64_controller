@@ -526,6 +526,9 @@ python3 -m host.python.ai_chat --host <C64_IP> --ntsc --standalone
 | `--standalone` | off | Use a private standalone OpenCode server |
 | `--no-hint` | off | Send prompts verbatim without the 40-col plain-ASCII formatting hint |
 | `--voice` | off | Speak AI replies aloud via C64 SID `DIGI_PCM` (toggle anytime with `F5`) |
+| `--voice-engine` | `auto` | TTS engine: `auto` (prefers `flite`), `flite`, or `espeak-ng` |
+| `--tts-voice` | `slt` / `en-us` | Voice name (`flite`: `slt`, `rms`, `awb`, `kal16`; `espeak-ng`: `en-us`, `en-gb`, etc.) |
+| `--voice-rate` | `5500` | `DIGI_PCM` sample rate in Hz (`1500..6000`) |
 | `--no-sound` | off | Disable keyboard click & chime SFX |
 | `--dry-run` | off | Do not transmit UDP packets |
 | `--test` | off | Run self-tests |

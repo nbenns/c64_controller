@@ -469,7 +469,8 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["text"],
             "properties": {
                 "text": {"type": "string", "description": "Phrase for the C64 to speak"},
-                "engine": {"type": "string", "enum": ["espeak-ng", "flite"], "default": "espeak-ng"},
+                "engine": {"type": "string", "enum": ["espeak-ng", "flite"], "default": "flite"},
+                "voice": {"type": "string", "description": "Voice name (flite default 'slt'; also rms/awb/kal16; espeak-ng default 'en-us')"},
                 "rate_hz": {"type": "integer", "minimum": 1500, "maximum": 6000, "default": 5500},
                 "speed": {"type": "integer", "minimum": 80, "maximum": 260, "default": 120},
                 "pitch": {"type": "integer", "minimum": 0, "maximum": 99, "default": 42},
@@ -765,7 +766,8 @@ def call_tool(state: C64McpState, name: str, args: dict[str, Any] | None) -> dic
         text = str(a["text"]).strip()
         if not text:
             raise ValueError("text must not be empty")
-        engine = str(a.get("engine", "espeak-ng"))
+        engine = str(a.get("engine", "flite"))
+        voice = str(a.get("voice", "")).strip()
         rate_hz = max(1500, min(6000, int(a.get("rate_hz", 5500))))
         speed = max(80, min(260, int(a.get("speed", 120))))
         pitch = max(0, min(99, int(a.get("pitch", 42))))
@@ -779,10 +781,12 @@ def call_tool(state: C64McpState, name: str, args: dict[str, Any] | None) -> dic
             wav_path = tf.name
         try:
             if engine == "flite":
-                subprocess.run(["flite", "-t", text, "-o", wav_path], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                flite_voice = voice or "slt"
+                subprocess.run(["flite", "-voice", flite_voice, "-t", text, "-o", wav_path], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             elif engine == "espeak-ng":
+                espeak_voice = voice or "en-us"
                 subprocess.run(
-                    ["espeak-ng", "-v", "en-us", "-s", str(speed), "-p", str(pitch), "-a", "200", "-w", wav_path, text],
+                    ["espeak-ng", "-v", espeak_voice, "-s", str(speed), "-p", str(pitch), "-a", "200", "-w", wav_path, text],
                     check=True,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
