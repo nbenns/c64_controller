@@ -213,12 +213,12 @@ def build_ffmpeg_audio_cmd(
     start: str | None = None,
     duration: float = 0.0,
 ) -> list[str]:
-    lp = min(2000, int(sample_rate * 0.42))
+    # Steep 24 dB/oct anti-alias brickwall prevents >Nyquist music harmonics folding into "beeps/boops"
+    lp = min(1800, int(sample_rate * 0.40))
     af = (
-        f"highpass=f=180,lowpass=f={lp},"
-        "acompressor=threshold=0.06:ratio=8:attack=2:release=60:makeup=4.0,"
-        "dynaudnorm=f=120:g=7:p=0.92,"
-        "alimiter=limit=0.95"
+        f"highpass=f=160,lowpass=f={lp}:p=2,lowpass=f={lp}:p=2,"
+        "acompressor=threshold=0.14:ratio=3:attack=10:release=120:makeup=2.0,"
+        "alimiter=limit=0.92"
     )
     cmd = ["ffmpeg", "-loglevel", "error"]
     if input_spec.startswith(("http://", "https://")):
@@ -309,7 +309,7 @@ def main() -> None:
     parser.add_argument("--no-audio", action="store_true", help="Disable 4-bit DIGI_PCM audio")
     parser.add_argument("--audio-rate", type=int, default=3600,
                         help="4-bit digi sample rate in Hz (1500..6000, default: 3600)")
-    parser.add_argument("--gain", type=float, default=1.4, help="Audio gain multiplier for 4-bit digi (default: 1.4)")
+    parser.add_argument("--gain", type=float, default=1.0, help="Audio gain multiplier for 4-bit digi (default: 1.0)")
     parser.add_argument("--pkt-delay-us", type=int, default=85, help="Open-loop pacing delay us/byte (no-ack)")
     parser.add_argument("--no-ack", action="store_true", help="Disable ACK_REQ flow control")
     parser.add_argument("--test-pattern", action="store_true", help="Stream synthetic test video/audio (no URL needed)")
