@@ -503,8 +503,8 @@ Interactive **OpenCode AI Terminal** running natively in crisp **40×25 C64 text
 - Letters / numbers / `SHIFT`ed punctuation — type prompt (max 76 chars)
 - `RETURN` — send prompt to OpenCode
 - `DEL` — backspace (with key repeat) · `HOME` — clear input line
-- `CRSR_D` / `SHIFT+CRSR_D` — scroll transcript down / up · `F7` — jump to bottom
-- `F1` — clear transcript · `F3` — start new OpenCode session · `F5` — toggle SID voice TTS
+- `CRSR_D` / `SHIFT+CRSR_D` — scroll active view (chat or thoughts) down / up
+- `F1` — clear active view · `F3` — start new OpenCode session (clears both) · `F5` — toggle SID voice TTS · **`F7` — toggle `CHAT` ↔ `THOUGHTS` view** (shows AI reasoning traces from `--thinking`; `THK` badge lights in header when new thoughts arrive)
 
 ```bash
 python3 -m host.python.ai_chat --host <C64_IP> --ntsc

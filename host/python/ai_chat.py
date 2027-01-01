@@ -13,8 +13,8 @@ C64 Controls:
   CRSR_D / SHIFT+U   : Scroll transcript down / up
   F1                 : Clear transcript
   F3                 : Start new OpenCode session (reset memory)
-  F5                 : Toggle SID spoken replies (espeak-ng + DIGI_PCM)
-  F7                 : Jump scroll to bottom (latest reply)
+  F5                 : Toggle SID voice TTS (flite / espeak-ng + DIGI_PCM)
+  F7                 : Toggle CHAT <-> THOUGHTS view (AI reasoning traces)
   RUN/STOP           : Force return to engine status screen (engine.prg)
 
 Host Controls:
@@ -241,7 +241,11 @@ class C64TerminalUI:
         self.prev_scr: bytes | None = None
         self.prev_col: bytes | None = None
         self.lines: list[tuple[str, int]] = []  # (text, color)
+        self.thought_lines: list[tuple[str, int]] = []  # AI reasoning traces (F7 view)
         self.scroll_back = 0
+        self.thought_scroll_back = 0
+        self.view_mode = "chat"  # "chat" or "thoughts"
+        self.has_new_thoughts = False
         self.input_buf = ""
         self.status = "READY"
         self.status_col = COL_LT_GREEN
@@ -250,7 +254,10 @@ class C64TerminalUI:
         self.cursor_on = True
         self._stream_msg_idx: int | None = None
         self._stream_raw = ""
+        self._thought_msg_idx: int | None = None
+        self._thought_raw = ""
         self.add_system("OPENCODE AI READY. TYPE & HIT RETURN.")
+        self._add_thought_line("NO AI THOUGHTS YET.", COL_LT_BLUE)
 
     def add_line(self, text: str, color: int) -> None:
         self.lines.append((text[:COLS], color & 0x0F))
@@ -292,14 +299,80 @@ class C64TerminalUI:
             self._stream_msg_idx = max(0, self._stream_msg_idx - trim)
         self.scroll_back = 0
 
+    def _add_thought_line(self, text: str, color: int) -> None:
+        self.thought_lines.append((text[:COLS], color & 0x0F))
+        if len(self.thought_lines) > MAX_TRANSCRIPT:
+            del self.thought_lines[: len(self.thought_lines) - MAX_TRANSCRIPT]
+
+    def begin_thought_msg(self, prompt: str) -> None:
+        if len(self.thought_lines) == 1 and self.thought_lines[0][0] == "NO AI THOUGHTS YET.":
+            self.thought_lines.clear()
+        for ln in wrap_lines(prompt, width=COLS, first_prefix="Q: ", cont_prefix="   "):
+            self._add_thought_line(ln, COL_YELLOW)
+        self._thought_msg_idx = len(self.thought_lines)
+        self._thought_raw = ""
+        self._add_thought_line("...", COL_LT_BLUE)
+        self.thought_scroll_back = 0
+
+    def append_thought_text(self, delta: str) -> None:
+        if self._thought_msg_idx is None:
+            self.begin_thought_msg("...")
+        assert self._thought_msg_idx is not None
+        self._thought_raw += delta.replace("**", "")
+        wrapped = wrap_lines(self._thought_raw, width=COLS)
+        if not wrapped:
+            return
+        start = self._thought_msg_idx
+        self.thought_lines[start:] = [(ln[:COLS], COL_CYAN) for ln in wrapped]
+        if len(self.thought_lines) > MAX_TRANSCRIPT:
+            trim = len(self.thought_lines) - MAX_TRANSCRIPT
+            del self.thought_lines[:trim]
+            self._thought_msg_idx = max(0, self._thought_msg_idx - trim)
+        self.thought_scroll_back = 0
+        if self.view_mode != "thoughts":
+            self.has_new_thoughts = True
+
+    def toggle_view(self) -> None:
+        if self.view_mode == "chat":
+            self.view_mode = "thoughts"
+            self.has_new_thoughts = False
+        else:
+            self.view_mode = "chat"
+
     def clear_transcript(self) -> None:
+        if self.view_mode == "thoughts":
+            self.thought_lines.clear()
+            self.thought_scroll_back = 0
+            self._thought_msg_idx = None
+            self._thought_raw = ""
+            self.has_new_thoughts = False
+            self._add_thought_line("THOUGHTS CLEARED.", COL_LT_BLUE)
+            return
         self.lines.clear()
         self.scroll_back = 0
         self._stream_msg_idx = None
         self._stream_raw = ""
         self.add_system("SCREEN CLEARED.")
 
+    def clear_all(self) -> None:
+        self.lines.clear()
+        self.thought_lines.clear()
+        self.scroll_back = 0
+        self.thought_scroll_back = 0
+        self._stream_msg_idx = None
+        self._stream_raw = ""
+        self._thought_msg_idx = None
+        self._thought_raw = ""
+        self.has_new_thoughts = False
+        self.view_mode = "chat"
+        self.add_system("SCREEN CLEARED.")
+        self._add_thought_line("NO AI THOUGHTS YET.", COL_LT_BLUE)
+
     def scroll(self, delta: int) -> None:
+        if self.view_mode == "thoughts":
+            max_back = max(0, len(self.thought_lines) - BODY_HEIGHT)
+            self.thought_scroll_back = max(0, min(max_back, self.thought_scroll_back + delta))
+            return
         max_back = max(0, len(self.lines) - BODY_HEIGHT)
         self.scroll_back = max(0, min(max_back, self.scroll_back + delta))
 
@@ -318,13 +391,19 @@ class C64TerminalUI:
         self.col[off : off + COLS] = bytes([color & 0x0F]) * COLS
 
     def compose(self) -> None:
-        # Row 0: Header bar with live status & session tag
-        vox = "VOX" if self.voice_on else "   "
-        left = f"OPENCODE AI [{self.session_tag}]"
-        right = f"{vox} {self.status}"
-        gap = max(1, COLS - len(left) - len(right))
-        hdr = (left + " " * gap + right)[:COLS]
-        self._put_row(HEADER_ROW, hdr, COL_CYAN, reverse=True)
+        in_thk = self.view_mode == "thoughts"
+        # Row 0: Header bar with live status, session tag & THK badge
+        badges = []
+        if self.voice_on:
+            badges.append("VOX")
+        if self.has_new_thoughts and not in_thk:
+            badges.append("THK")
+        badge_str = " ".join(badges)
+        title = f"AI THOUGHTS [{self.session_tag}]" if in_thk else f"OPENCODE AI [{self.session_tag}]"
+        right = f"{badge_str} {self.status}".strip()
+        gap = max(1, COLS - len(title) - len(right))
+        hdr = (title + " " * gap + right)[:COLS]
+        self._put_row(HEADER_ROW, hdr, COL_PURPLE if in_thk else COL_CYAN, reverse=True)
         # Highlight status badge color on the right
         st_start = HEADER_ROW * COLS + max(0, COLS - len(self.status))
         for i in range(st_start, (HEADER_ROW + 1) * COLS):
@@ -332,11 +411,13 @@ class C64TerminalUI:
 
         self._put_div(TOP_DIV_ROW, COL_DK_GRAY)
 
-        # Rows 2..20: scrolling transcript
-        total = len(self.lines)
-        end = max(0, total - self.scroll_back)
+        # Rows 2..20: scrolling chat transcript OR AI reasoning trace
+        buf = self.thought_lines if in_thk else self.lines
+        sb = self.thought_scroll_back if in_thk else self.scroll_back
+        total = len(buf)
+        end = max(0, total - sb)
         start = max(0, end - BODY_HEIGHT)
-        visible = self.lines[start:end]
+        visible = buf[start:end]
         for i in range(BODY_HEIGHT):
             row = BODY_START + i
             if i < len(visible):
@@ -347,21 +428,25 @@ class C64TerminalUI:
 
         self._put_div(BOT_DIV_ROW, COL_DK_GRAY)
 
-        # Rows 22..23: 2-line input box with blinking reverse-space cursor
-        line0 = "> " + self.input_buf[: COLS - 2]
-        line1 = "  " + self.input_buf[COLS - 2 : MAX_INPUT_LEN]
-        self._put_row(INPUT_ROW_0, line0, COL_WHITE)
-        self._put_row(INPUT_ROW_1, line1, COL_WHITE)
-        if self.cursor_on:
-            cur_pos = len(self.input_buf)
-            if cur_pos < COLS - 2:
-                cr, cc = INPUT_ROW_0, 2 + cur_pos
-            else:
-                cr, cc = INPUT_ROW_1, min(COLS - 1, 2 + (cur_pos - (COLS - 2)))
-            self.scr[cr * COLS + cc] = 0xA0  # reverse space block cursor
+        # Rows 22..23: text entry OR thoughts-view hint
+        if in_thk:
+            self._put_row(INPUT_ROW_0, "[THOUGHTS VIEW - CRSR TO SCROLL]", COL_PURPLE)
+            self._put_row(INPUT_ROW_1, "PRESS F7 TO RETURN TO TEXT ENTRY", COL_LT_BLUE)
+        else:
+            line0 = "> " + self.input_buf[: COLS - 2]
+            line1 = "  " + self.input_buf[COLS - 2 : MAX_INPUT_LEN]
+            self._put_row(INPUT_ROW_0, line0, COL_WHITE)
+            self._put_row(INPUT_ROW_1, line1, COL_WHITE)
+            if self.cursor_on:
+                cur_pos = len(self.input_buf)
+                if cur_pos < COLS - 2:
+                    cr, cc = INPUT_ROW_0, 2 + cur_pos
+                else:
+                    cr, cc = INPUT_ROW_1, min(COLS - 1, 2 + (cur_pos - (COLS - 2)))
+                self.scr[cr * COLS + cc] = 0xA0  # reverse space block cursor
 
         # Row 24: compact key legend
-        self._put_row(KEYBAR_ROW, "RET:ASK DEL:BS F1:CLR F3:NEW F5:VOX", COL_GRAY)
+        self._put_row(KEYBAR_ROW, "RET:ASK F1:CLR F3:NEW F5:VOX F7:THK", COL_GRAY)
 
     def build_init_chunks(self) -> list[bytes]:
         self.compose()
@@ -399,21 +484,20 @@ class C64TerminalUI:
         return chunks
 
 
-def parse_opencode_json_line(line: str) -> tuple[str | None, str | None]:
-    """Parse one line from `opencode run --format json`.
+def parse_opencode_event(line: str) -> tuple[str | None, str, str | None]:
+    """Parse one line from `opencode run --thinking --format json`.
 
-    Returns (session_id, text_delta). Gracefully handles multiple event schemas and
-    falls back to plain text if the line is not JSON.
+    Returns (session_id, kind, text) where kind is 'text', 'thought', 'warn', or 'none'.
     """
     raw = line.strip()
     if not raw:
-        return None, None
+        return None, "none", None
     if not raw.startswith("{"):
-        return None, line
+        return None, "text", line
     try:
         ev: dict[str, Any] = json.loads(raw)
     except json.JSONDecodeError:
-        return None, line
+        return None, "text", line
 
     sid = ev.get("sessionID") or ev.get("sessionId") or ev.get("session_id")
     if isinstance(ev.get("session"), dict):
@@ -426,30 +510,42 @@ def parse_opencode_json_line(line: str) -> tuple[str | None, str | None]:
     if not sid and isinstance(part.get("sessionID"), str):
         sid = part["sessionID"]
 
-    # Skip thinking / tool-call / metadata events
-    if etype in ("reasoning", "step_start", "step_finish", "tool", "tool_use"):
-        return sid, None
+    if etype == "reasoning" or part.get("type") == "reasoning":
+        txt = part.get("text") or ev.get("text") or ev.get("delta")
+        return sid, ("thought" if isinstance(txt, str) and txt else "none"), (txt if isinstance(txt, str) else None)
+
+    if etype in ("step_start", "step_finish", "tool", "tool_use"):
+        return sid, "none", None
 
     if etype == "text":
         txt = part.get("text") or ev.get("text") or ev.get("delta")
-        return sid, (txt if isinstance(txt, str) else None)
+        return sid, ("text" if isinstance(txt, str) else "none"), (txt if isinstance(txt, str) else None)
 
     if etype in ("message.part.delta", "part.delta", "delta"):
         delta = ev.get("delta") or part.get("delta")
-        if isinstance(delta, str):
-            return sid, delta
-        if isinstance(delta, dict) and isinstance(delta.get("text"), str):
-            return sid, delta["text"]
-        return sid, None
+        dtext = delta if isinstance(delta, str) else (delta.get("text") if isinstance(delta, dict) and isinstance(delta.get("text"), str) else None)
+        if dtext:
+            is_thk = (part.get("type") == "reasoning") or (ev.get("field") == "reasoning")
+            return sid, ("thought" if is_thk else "text"), dtext
+        return sid, "none", None
 
-    # Generic fallback for unknown text-bearing JSON events
     if isinstance(ev.get("error"), str):
-        return sid, f"__OPENCODE_WARN__:{ev['error']}"
+        return sid, "warn", ev["error"]
     if isinstance(ev.get("error"), dict):
         msg = ev["error"].get("message") or ev["error"].get("name") or str(ev["error"])
-        return sid, f"__OPENCODE_WARN__:{msg}"
+        return sid, "warn", msg
     if isinstance(part.get("text"), str) and part.get("type") == "text":
-        return sid, part["text"]
+        return sid, "text", part["text"]
+    return sid, "none", None
+
+
+def parse_opencode_json_line(line: str) -> tuple[str | None, str | None]:
+    """Backward-compatible wrapper returning (session_id, text_or_warn_tag)."""
+    sid, kind, txt = parse_opencode_event(line)
+    if kind == "warn" and txt:
+        return sid, f"__OPENCODE_WARN__:{txt}"
+    if kind == "text":
+        return sid, txt
     return sid, None
 
 
@@ -462,7 +558,7 @@ def build_opencode_cmd(
     standalone: bool = False,
     system_hint: str | None = DEFAULT_PROMPT_HINT,
 ) -> list[str]:
-    cmd = ["opencode", "run", "--format", "json"]
+    cmd = ["opencode", "run", "--format", "json", "--thinking"]
     if standalone:
         cmd.append("--standalone")
     if server:
@@ -669,6 +765,17 @@ def run_self_tests() -> None:
     assert sid2 == "ses_abc123" and txt2 == "!"
     sid3, txt3 = parse_opencode_json_line('{"type":"reasoning","sessionID":"ses_abc123","part":{"text":"secret"}}')
     assert sid3 == "ses_abc123" and txt3 is None
+    tsid, tkind, ttxt = parse_opencode_event('{"type":"reasoning","sessionID":"ses_abc123","part":{"type":"reasoning","text":"**Thinking** step"}}')
+    assert tsid == "ses_abc123" and tkind == "thought" and "Thinking" in (ttxt or "")
+    ui.begin_thought_msg("17*23?")
+    ui.append_thought_text("**Calculating** 340+51=391")
+    assert ui.has_new_thoughts is True
+    ui.toggle_view()
+    assert ui.view_mode == "thoughts" and ui.has_new_thoughts is False
+    thk_diff = ui.build_diff_chunks()
+    assert thk_diff
+    ui.toggle_view()
+    assert ui.view_mode == "chat"
     _, warn_txt = parse_opencode_json_line('{"type":"error","error":{"message":"overloaded"}}')
     assert warn_txt == "__OPENCODE_WARN__:overloaded"
     assert parse_opencode_json_line("PLAIN FALLBACK") == (None, "PLAIN FALLBACK")
@@ -765,14 +872,16 @@ def main() -> None:
             )
             assert proc.stdout is not None
             for raw_line in proc.stdout:
-                new_sid, delta = parse_opencode_json_line(raw_line)
+                new_sid, kind, delta = parse_opencode_event(raw_line)
                 if new_sid and not found_sid:
                     found_sid = new_sid
                     ai_q.put(("sid", new_sid))
-                if delta and delta.startswith("__OPENCODE_WARN__:"):
-                    last_warn = delta.split(":", 1)[1].strip()
+                if kind == "warn" and delta:
+                    last_warn = delta.strip()
                     ai_q.put(("warn", last_warn))
-                elif delta:
+                elif kind == "thought" and delta:
+                    ai_q.put(("thought", delta))
+                elif kind == "text" and delta:
                     full_reply.append(delta)
                     ai_q.put(("delta", delta))
             rc = proc.wait()
@@ -805,22 +914,23 @@ def main() -> None:
                 if st is not None:
                     for kind, val in decoder.update(st, now):
                         if kind == "char":
-                            if len(ui.input_buf) < MAX_INPUT_LEN:
+                            if ui.view_mode == "chat" and len(ui.input_buf) < MAX_INPUT_LEN:
                                 ui.input_buf += val
                                 dirty = True
                                 if not args.no_sound:
                                     c64.send_chunks([_sid_click(1100.0, args.ntsc)])
                                     click_frames = 2
                         elif val == "DEL":
-                            if ui.input_buf:
+                            if ui.view_mode == "chat" and ui.input_buf:
                                 ui.input_buf = ui.input_buf[:-1]
                                 dirty = True
                         elif val == "HOME":
-                            ui.input_buf = ""
-                            dirty = True
+                            if ui.view_mode == "chat":
+                                ui.input_buf = ""
+                                dirty = True
                         elif val == "RETURN":
                             text = ui.input_buf.strip()
-                            if text and not thinking:
+                            if ui.view_mode == "chat" and text and not thinking:
                                 ui.input_buf = ""
                                 prompt_q.put(text)
                                 dirty = True
@@ -830,7 +940,7 @@ def main() -> None:
                         elif val == "F3":
                             session_id = None
                             ui.session_tag = "NEW"
-                            ui.clear_transcript()
+                            ui.clear_all()
                             ui.add_system("NEW OPENCODE SESSION STARTED.")
                             dirty = True
                         elif val == "F5":
@@ -838,7 +948,7 @@ def main() -> None:
                             ui.add_system(f"VOICE TTS: {'ON' if ui.voice_on else 'OFF'}")
                             dirty = True
                         elif val == "F7":
-                            ui.scroll_back = 0
+                            ui.toggle_view()
                             dirty = True
                         elif val == "SCROLL_UP":
                             ui.scroll(4)
@@ -852,6 +962,7 @@ def main() -> None:
                     prompt = prompt_q.get_nowait()
                     print(f"[you] {prompt}")
                     ui.add_user_msg(prompt)
+                    ui.begin_thought_msg(prompt)
                     ui.begin_ai_msg()
                     ui.status = "THINK"
                     ui.status_col = COL_YELLOW
@@ -874,6 +985,9 @@ def main() -> None:
                         print(f"[retry] {payload}")
                         ui.status = "RETRY"
                         ui.status_col = COL_YELLOW
+                        dirty = True
+                    elif etype == "thought":
+                        ui.append_thought_text(str(payload))
                         dirty = True
                     elif etype == "delta":
                         ui.append_ai_text(str(payload))
