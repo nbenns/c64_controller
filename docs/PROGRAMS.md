@@ -567,6 +567,7 @@ python3 -m host.python.youtube --host <C64_IP> --ntsc clip.mp4
 | `--start` | — | Seek start timestamp (e.g. `0:30` or `01:15:00`) |
 | `--duration` | `0` | Max seconds to play (`0` = full video) |
 | `--max-height` | `480` | Max `yt-dlp` source video height |
+| `--cookies-from-browser` | — | Pass browser cookies to `yt-dlp` (e.g. `firefox`, `chrome`) |
 | `--no-audio` | off | Disable `DIGI_PCM` audio |
 | `--audio-rate` | `3600` | 4-bit digi sample rate in Hz (`1500..6000`) |
 | `--gain` | `1.0` | Audio gain multiplier |

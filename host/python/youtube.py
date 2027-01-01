@@ -136,55 +136,108 @@ def resolve_stream_urls(source: str, max_height: int = 480) -> tuple[str, str, s
     return v_url, a_url, title
 
 
-def build_ffmpeg_video_cmd(
-    video_url: str,
+def build_ytdlp_cmd(
+    source: str,
+    max_height: int = 480,
+    start: str | None = None,
+    cookies_from_browser: str | None = None,
+) -> list[str]:
+    """Build yt-dlp command that streams to stdout (avoids googlevideo 403 on bare ffmpeg)."""
+    # Prefer single progressive stream <=max_height; fall back to split streams merged as streamable MKV.
+    fmt = f"b[height<={max_height}]/bv*[height<={max_height}]+ba/b/best"
+    cmd = [
+        "yt-dlp",
+        "--no-playlist",
+        "--quiet",
+        "--no-warnings",
+        "-f", fmt,
+        "--merge-output-format", "mkv",
+    ]
+    if start:
+        cmd.extend(["--download-sections", f"*{start}-inf"])
+    if cookies_from_browser:
+        cmd.extend(["--cookies-from-browser", cookies_from_browser])
+    cmd.extend(["-o", "-", source])
+    return cmd
+
+
+def get_ytdlp_title(source: str) -> str:
+    ytdlp = shutil.which("yt-dlp")
+    if not ytdlp:
+        return source
+    try:
+        res = subprocess.run(
+            [ytdlp, "--no-playlist", "--no-warnings", "--print", "title", source],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip().splitlines()[0]
+    except Exception:
+        pass
+    return source
+
+
+def build_ffmpeg_av_cmd(
+    input_spec: str,
     mode: str,
     fps: int,
+    audio_fd: int | None,
+    sample_rate: int,
     crop_43: bool = False,
     start: str | None = None,
     duration: float = 0.0,
 ) -> list[str]:
+    """Single ffmpeg demuxer outputting raw video -> stdout and raw u8 audio -> fd `audio_fd`."""
     w, h, pix = mode_geometry(mode)
-    filters: list[str] = []
+    v_filters: list[str] = []
     if crop_43:
-        # Center-crop 16:9 YouTube to 4:3 so subjects fill the C64 screen cleanly
-        filters.append("crop=ih*4/3:ih")
-    filters.append(f"scale={w}:{h}:flags=area")
-    filters.append(f"fps={fps}")
+        v_filters.append("crop=ih*4/3:ih")
+    v_filters.append(f"scale={w}:{h}:flags=area")
+    v_filters.append(f"fps={fps}")
+
     cmd = ["ffmpeg", "-loglevel", "error"]
-    if video_url.startswith(("http://", "https://")):
+    if input_spec.startswith(("http://", "https://")):
         cmd.extend(["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"])
-    if start:
+    if start and input_spec != "pipe:0":
         cmd.extend(["-ss", start])
-    cmd.extend(["-i", video_url])
+    cmd.extend(["-i", input_spec])
     if duration > 0:
         cmd.extend(["-t", f"{duration:.3f}"])
-    cmd.extend(["-an", "-vf", ",".join(filters), "-f", "rawvideo", "-pix_fmt", pix, "-"])
+    cmd.extend(["-map", "0:v:0", "-vf", ",".join(v_filters), "-f", "rawvideo", "-pix_fmt", pix, "pipe:1"])
+    if audio_fd is not None:
+        lp = min(2000, int(sample_rate * 0.42))
+        af = (
+            f"highpass=f=180,lowpass=f={lp},"
+            "acompressor=threshold=0.14:ratio=4:attack=4:release=70:makeup=1.8,"
+            "alimiter=limit=0.92"
+        )
+        cmd.extend(["-map", "0:a:0?", "-af", af, "-f", "u8", "-ac", "1", "-ar", str(sample_rate), f"pipe:{audio_fd}"])
     return cmd
 
 
-def build_ffmpeg_audio_cmd(
-    audio_url: str,
-    sample_rate: int,
-    start: str | None = None,
-    duration: float = 0.0,
-) -> list[str]:
-    lp = min(2000, int(sample_rate * 0.42))
-    af = (
-        f"highpass=f=180,lowpass=f={lp},"
-        "acompressor=threshold=0.14:ratio=4:attack=4:release=70:makeup=1.8,"
-        "alimiter=limit=0.92"
-    )
-    cmd = ["ffmpeg", "-loglevel", "error"]
-    if audio_url.startswith(("http://", "https://")):
-        cmd.extend(["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"])
-    if start:
-        cmd.extend(["-ss", start])
-    cmd.extend(["-i", audio_url])
-    if duration > 0:
-        cmd.extend(["-t", f"{duration:.3f}"])
-    cmd.extend(["-vn", "-af", af, "-f", "u8", "-ac", "1", "-ar", str(sample_rate), "-"])
-    return cmd
+def _fd_reader_thread(fd: int, nbytes: int, q: queue.Queue, stop_evt: threading.Event, eof_evt: threading.Event) -> None:
+    """Read fixed-size audio chunks from an OS pipe fd without deadlocking ffmpeg."""
+    try:
+        with os.fdopen(fd, "rb", closefd=True) as stream:
+            while not stop_evt.is_set():
+                buf = bytearray()
+                while len(buf) < nbytes:
+                    chunk = stream.read(nbytes - len(buf))
+                    if not chunk:
+                        return
+                    buf.extend(chunk)
+                while not stop_evt.is_set():
+                    try:
+                        q.put(bytes(buf), timeout=0.05)
+                        break
+                    except queue.Full:
+                        continue
+    except OSError:
+        pass
+    finally:
+        eof_evt.set()
 
 
 def run_self_tests() -> None:
@@ -199,10 +252,10 @@ def run_self_tests() -> None:
     v2, a2 = parse_ytdlp_urls("My Video Title\nhttps://example.com/v.mp4\nhttps://example.com/a.m4a\n")
     assert v2 == "https://example.com/v.mp4" and a2 == "https://example.com/a.m4a"
 
-    vcmd = build_ffmpeg_video_cmd("https://example.com/v.mp4", "hires-gray", 6, crop_43=True, start="0:30", duration=15)
-    assert "-ss" in vcmd and "0:30" in vcmd and "-t" in vcmd and "crop=ih*4/3:ih" in ",".join(vcmd)
-    acmd = build_ffmpeg_audio_cmd("https://example.com/a.m4a", 3600, start="0:30", duration=15)
-    assert "-ar" in acmd and "3600" in acmd and "-vn" in acmd
+    vcmd = build_ffmpeg_av_cmd("pipe:0", "hires-gray", 6, audio_fd=5, sample_rate=3600, crop_43=True, duration=15)
+    assert "pipe:0" in vcmd and "pipe:5" in vcmd and "crop=ih*4/3:ih" in ",".join(vcmd)
+    ycmd = build_ytdlp_cmd("https://youtu.be/abc", max_height=480, start="0:30", cookies_from_browser="firefox")
+    assert "--merge-output-format" in ycmd and "mkv" in ycmd and "-o" in ycmd and "-" in ycmd and "--cookies-from-browser" in ycmd
 
     for mode in ("shade", "quarter", "color", "hires", "hires-gray", "hires-color"):
         w, h, pix = mode_geometry(mode)
@@ -238,6 +291,7 @@ def main() -> None:
     parser.add_argument("--start", help="Start timestamp (e.g. 0:30 or 01:15:00)")
     parser.add_argument("--duration", type=float, default=0.0, help="Max playback seconds (0 = full video)")
     parser.add_argument("--max-height", type=int, default=480, help="Max yt-dlp source height (default: 480)")
+    parser.add_argument("--cookies-from-browser", help="Pass browser cookies to yt-dlp (e.g. firefox, chrome)")
     parser.add_argument("--no-audio", action="store_true", help="Disable 4-bit DIGI_PCM audio")
     parser.add_argument("--audio-rate", type=int, default=3600,
                         help="4-bit digi sample rate in Hz (1500..6000, default: 3600)")
@@ -259,15 +313,21 @@ def main() -> None:
         print("[yt] ERROR: ffmpeg is required. Install with: sudo dnf install -y ffmpeg", file=sys.stderr)
         sys.exit(1)
 
+    use_ytdlp = (not args.test_pattern) and is_youtube_or_page_url(args.source)
     if args.test_pattern:
-        v_url = a_url = ""
         title = "TEST PATTERN"
-    else:
-        try:
-            v_url, a_url, title = resolve_stream_urls(args.source, max_height=args.max_height)
-        except Exception as exc:
-            print(f"[yt] ERROR: {exc}", file=sys.stderr)
+    elif use_ytdlp:
+        if not shutil.which("yt-dlp"):
+            print(
+                "[yt] ERROR: yt-dlp is required for YouTube URLs. Install with:\n"
+                "  sudo dnf install -y yt-dlp    (or: pip install --user yt-dlp)",
+                file=sys.stderr,
+            )
             sys.exit(1)
+        print(f"[yt] Fetching title & streaming via yt-dlp -> ffmpeg (<= {args.max_height}p, no 403s)...")
+        title = get_ytdlp_title(args.source)
+    else:
+        title = os.path.basename(args.source) or args.source
 
     sample_rate = max(1500, min(6000, args.audio_rate if args.audio_rate > 0 else (DIGI_RATE_NTSC if args.ntsc else DIGI_RATE_PAL)))
     rate_chunk = build_digi_rate_chunk(sample_rate, args.ntsc)
@@ -290,6 +350,7 @@ def main() -> None:
     stop_evt = threading.Event()
     vid_q: queue.Queue = queue.Queue(maxsize=2)
     aud_q: queue.Queue = queue.Queue(maxsize=8)
+    ytdlp_proc: subprocess.Popen | None = None
     vid_proc: subprocess.Popen | None = None
     aud_proc: subprocess.Popen | None = None
     vid_eof = threading.Event()
@@ -300,19 +361,39 @@ def main() -> None:
         eof_evt.set()
 
     if not args.test_pattern:
-        vid_proc = subprocess.Popen(
-            build_ffmpeg_video_cmd(v_url, args.mode, target_fps, args.crop_43, args.start, args.duration),
-            stdout=subprocess.PIPE,
-            bufsize=v_bytes,
-        )
-        threading.Thread(target=reader_with_eof, args=(vid_proc, v_bytes, vid_q, vid_eof, True), daemon=True).start()
+        a_r = a_w = None
+        pass_fds: tuple[int, ...] = ()
         if not args.no_audio:
-            aud_proc = subprocess.Popen(
-                build_ffmpeg_audio_cmd(a_url, sample_rate, args.start, args.duration),
+            a_r, a_w = os.pipe()
+            pass_fds = (a_w,)
+        if use_ytdlp:
+            ytdlp_proc = subprocess.Popen(
+                build_ytdlp_cmd(args.source, max_height=args.max_height, start=args.start, cookies_from_browser=args.cookies_from_browser),
                 stdout=subprocess.PIPE,
-                bufsize=aud_samples_per_pkt,
             )
-            threading.Thread(target=reader_with_eof, args=(aud_proc, aud_samples_per_pkt, aud_q, aud_eof, False), daemon=True).start()
+            vid_proc = subprocess.Popen(
+                build_ffmpeg_av_cmd("pipe:0", args.mode, target_fps, a_w, sample_rate, args.crop_43, None, args.duration),
+                stdin=ytdlp_proc.stdout,
+                stdout=subprocess.PIPE,
+                bufsize=v_bytes,
+                pass_fds=pass_fds,
+            )
+            assert ytdlp_proc.stdout is not None
+            ytdlp_proc.stdout.close()  # allow yt-dlp to receive SIGPIPE if ffmpeg exits
+        else:
+            vid_proc = subprocess.Popen(
+                build_ffmpeg_av_cmd(args.source, args.mode, target_fps, a_w, sample_rate, args.crop_43, args.start, args.duration),
+                stdout=subprocess.PIPE,
+                bufsize=v_bytes,
+                pass_fds=pass_fds,
+            )
+        if a_w is not None:
+            os.close(a_w)
+        threading.Thread(target=reader_with_eof, args=(vid_proc, v_bytes, vid_q, vid_eof, True), daemon=True).start()
+        if a_r is not None:
+            threading.Thread(target=_fd_reader_thread, args=(a_r, aud_samples_per_pkt, aud_q, stop_evt, aud_eof), daemon=True).start()
+        else:
+            aud_eof.set()
 
     seq = 0
     opened_tx_sock = False
@@ -349,10 +430,20 @@ def main() -> None:
                 time.sleep(0.004)
             print(f"[yt] ACK flow control: {'ACTIVE' if ack_active else 'OFF (paced)'}")
 
-        # Prime DIGI_PCM before setting custom CIA2 Timer A sample rate
+        # Prime DIGI_PCM before setting custom CIA2 Timer A sample rate (don't crash if stream ends early)
         tone_state = [0.0, 0]
         if not args.no_audio:
-            raw_a = generate_test_tone_u8(aud_samples_per_pkt, sample_rate, tone_state) if args.test_pattern else aud_q.get(timeout=5.0) if not aud_eof.is_set() else None
+            raw_a = None
+            if args.test_pattern:
+                raw_a = generate_test_tone_u8(aud_samples_per_pkt, sample_rate, tone_state)
+            else:
+                p_deadline = time.monotonic() + 8.0
+                while time.monotonic() < p_deadline and not aud_eof.is_set():
+                    try:
+                        raw_a = aud_q.get(timeout=0.2)
+                        break
+                    except queue.Empty:
+                        continue
             if raw_a:
                 sock.sendto(build_packet(seq, [chunk_digi_pcm(pack_u8_to_digi4(raw_a, gain=args.gain))]), target)
                 seq = (seq + 1) & 0xFF
@@ -531,7 +622,7 @@ def main() -> None:
         print("\n[yt] Stopped by user.")
     finally:
         stop_evt.set()
-        for proc in (vid_proc, aud_proc):
+        for proc in (vid_proc, aud_proc, ytdlp_proc):
             if proc is not None and proc.poll() is None:
                 proc.terminate()
                 try:
