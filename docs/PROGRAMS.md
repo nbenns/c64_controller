@@ -171,7 +171,7 @@ host/rust/target/release/c64-av --host <C64_IP> --ntsc --device /dev/video0
 | `--port` | `6400` | Target UDP port |
 | `--source-port` | `6400` | Local UDP source port *(Python)* |
 | `--ntsc` | off | NTSC timing (3,576 Hz digi); default PAL (3,445 Hz) |
-| `--mode` | `shade` | Video mode: `shade` (80×50 4-level), `quarter` (80×50 1-bit), `color` (40×25), `hires` (320×200 mono), `hires-gray` (320×200 5-level grayscale), `hires-color` (320×200 16-color per-cell fg/bg) *(Python)* |
+| `--mode` | `shade` | Video mode: `shade` (80×50 4-level), `shade-color` (80×50 64 perceived colors), `quarter` (80×50 1-bit), `color` (40×25), `koala` (160×200 4-color/cell), `hires` (320×200 mono), `hires-gray` (320×200 5-level grayscale), `hires-color` (320×200 16-color per-cell fg/bg) *(Python)* |
 | `--hires-style` | `clean` | Hires style: `clean` (fast crisp), `wide` (160×100 2×2), `dither` (Bayer) *(Python)* |
 | `--brightness` | `1.0` | Luma brightness multiplier for `hires` / `hires-gray` / `hires-color` (e.g. `1.25` lifts shadows) *(Python)* |
 | `--attr-deadband` | `18` | Per-cell `$4000` color hysteresis in `hires-gray` / `hires-color` delta mode (`0` disables) *(Python)* |
@@ -555,7 +555,7 @@ python3 -m host.python.youtube --host <C64_IP> --ntsc clip.mp4
 | `--host` | `192.168.1.64` | Ultimate II+ IP address |
 | `--port` / `--source-port` | `6400` | Target / local UDP port |
 | `--ntsc` | off | Use NTSC timing (default PAL) |
-| `--mode` | `shade` | `shade`, `quarter`, `color`, `hires`, `hires-gray`, `hires-color` |
+| `--mode` | `shade` | `shade`, `shade-color` (80×50 64-shade color), `quarter`, `color`, `koala` (160×200 4-color/cell), `hires`, `hires-gray`, `hires-color` |
 | `--hires-style` | `wide` | `clean`, `wide`, `dither` for `hires*` modes |
 | `--brightness` | `1.0` | Gamma/contrast lift in `ffmpeg` across all 6 modes (e.g. `1.35` for dark games) |
 | `--attr-deadband` | `18` | Per-cell `$4000` hysteresis in `hires-gray` / `hires-color` delta mode |

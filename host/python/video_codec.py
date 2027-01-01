@@ -134,6 +134,56 @@ def encode_shade_frame(
     return bytes(out)
 
 
+def encode_shade_color_frame(
+    rgb_80x50: bytes,
+    prev_codes: bytes | None = None,
+    prev_colors: bytes | None = None,
+    deadband: int = 12,
+    color_deadband: int = 1200,
+) -> tuple[bytes, bytes]:
+    """Encode 80x50 RGB24 -> (shade_codes_1000b, color_ram_1000b) = 64 perceived colors!
+
+    Pairs the fast 4-level ordered-dither shade charset ($3000/$3800) with per-cell
+    Color RAM ($D800, MEM_NIBBLE) — huge color jump at ~10-15 fps with zero C64 changes.
+    """
+    if len(rgb_80x50) != 80 * 50 * 3:
+        raise ValueError(f"Expected 12000 bytes (80x50 RGB24), got {len(rgb_80x50)}")
+    gray = bytes(
+        (rgb_80x50[i] * 77 + rgb_80x50[i + 1] * 150 + rgb_80x50[i + 2] * 29) >> 8
+        for i in range(0, 80 * 50 * 3, 3)
+    )
+    codes = encode_shade_frame(gray, prev_codes=prev_codes, deadband=deadband)
+
+    # Pick one vibrant C64 hue per 2x2 cell (excluding black so shade pattern carries luma)
+    non_black = list(range(1, 16))
+    use_prev = prev_colors is not None and len(prev_colors) == 1000 and color_deadband > 0
+    colors = bytearray(1000)
+    for cy in range(25):
+        r0 = (cy * 2) * 80 * 3
+        r1 = r0 + 80 * 3
+        row_out = cy * 40
+        for cx in range(40):
+            x = cx * 6
+            sr = (rgb_80x50[r0 + x] + rgb_80x50[r0 + x + 3] + rgb_80x50[r1 + x] + rgb_80x50[r1 + x + 3]) >> 2
+            sg = (rgb_80x50[r0 + x + 1] + rgb_80x50[r0 + x + 4] + rgb_80x50[r1 + x + 1] + rgb_80x50[r1 + x + 4]) >> 2
+            sb = (rgb_80x50[r0 + x + 2] + rgb_80x50[r0 + x + 5] + rgb_80x50[r1 + x + 2] + rgb_80x50[r1 + x + 5]) >> 2
+            # Normalize cell hue brightness gently so dark red still picks red (not dk-gray)
+            mx = max(sr, sg, sb, 1)
+            if mx > 16 and mx < 192:
+                sc = min(2.4, 192.0 / mx)
+                rgb = (min(255, int(sr * sc)), min(255, int(sg * sc)), min(255, int(sb * sc)))
+            else:
+                rgb = (sr, sg, sb)
+            best = nearest_c64(rgb, non_black)
+            idx = row_out + cx
+            if use_prev and best != prev_colors[idx]:
+                old_c = prev_colors[idx]
+                if old_c in non_black and color_dist2(rgb, C64_PALETTE[old_c]) - color_dist2(rgb, C64_PALETTE[best]) < color_deadband:
+                    best = old_c
+            colors[idx] = best
+    return codes, bytes(colors)
+
+
 def encode_quarter_frame(
     gray_80x50: bytes,
     threshold: int = -1,
@@ -504,7 +554,7 @@ def build_video_init_packets(mode: str, tint_color: int, seq: int) -> tuple[list
     """Build setup packets for shade / quarter / color / hires mode."""
     pkts: list[bytes] = []
     tint = tint_color & 0x0F
-    if mode == "shade":
+    if mode in ("shade", "shade-color"):
         charset = build_shade_charset()  # 2048 B -> 2 packets at 1400 B MTU
         pkts.append(build_packet(seq, [
             chunk_raster_list([]),
@@ -544,7 +594,24 @@ def build_video_init_packets(mode: str, tint_color: int, seq: int) -> tuple[list
             chunk_flip(0, COLOR_D018, d016=0x08, d011=0x1B),
         ]))
         seq = (seq + 1) & 0xFF
-    else:  # hires
+    elif mode == "koala":
+        pkts.append(build_packet(seq, [
+            chunk_raster_list([]),
+            chunk_sprite_list([]),
+            chunk_mem_rle(COLOR_RAM_ADDR, b"\x00" * 1000),
+            chunk_mem_rle(HIRES_SCR_ADDR, b"\x00" * 1000),
+            chunk_mem_rle(HIRES_BMP_ADDR, b"\x00" * 2000),
+        ]))
+        seq = (seq + 1) & 0xFF
+        for off in (2000, 4000, 6000):
+            pkts.append(build_packet(seq, [chunk_mem_rle(HIRES_BMP_ADDR + off, b"\x00" * 2000)]))
+            seq = (seq + 1) & 0xFF
+        pkts.append(build_packet(seq, [
+            chunk_mem_write(0xD021, b"\x00"),
+            chunk_flip(1, HIRES_D018, d016=0x18, d011=HIRES_D011),
+        ]))
+        seq = (seq + 1) & 0xFF
+    else:  # hires / hires-gray / hires-color
         attr = bytes([(tint << 4) | 0x00])
         pkts.append(build_packet(seq, [
             chunk_raster_list([]),
@@ -609,6 +676,38 @@ def generate_test_video(mode: str, frame: int) -> bytes:
                 b = int(127 + 127 * math.sin((x + y) * 0.15 + t * 0.6))
                 off = (y * w + x) * 3
                 buf[off : off + 3] = (r, g, b)
+        return bytes(buf)
+    if mode == "shade-color":
+        w, h = 80, 50
+        buf = bytearray(w * h * 3)
+        t = frame * 0.15
+        for y in range(h):
+            for x in range(w):
+                r = int(127 + 127 * math.sin(x * 0.12 + t))
+                g = int(127 + 127 * math.sin(y * 0.15 - t * 0.8))
+                b = int(127 + 127 * math.cos((x + y) * 0.08 + t * 0.6))
+                off = (y * w + x) * 3
+                buf[off : off + 3] = (r, g, b)
+        return bytes(buf)
+    if mode == "koala":
+        w, h = 160, 200
+        bx = 80 + 48 * math.sin(frame * 0.25)
+        by = 100 + 55 * math.cos(frame * 0.19)
+        buf = bytearray(w * h * 3)
+        for y in range(0, h, 2):
+            dy = y - by
+            for x in range(w):
+                dx = (x - bx) * 2
+                if dx * dx + dy * dy < 1600:
+                    rgb = (240, 220, 80)
+                else:
+                    r = int(127 + 110 * math.sin(x * 0.06 + frame * 0.2))
+                    g = int(127 + 110 * math.sin(y * 0.05 - frame * 0.15))
+                    b = int(127 + 110 * math.cos((x * 2 + y) * 0.025 + frame * 0.1))
+                    rgb = (r, g, b)
+                off = (y * w + x) * 3
+                buf[off : off + 3] = rgb
+                buf[off + w * 3 : off + w * 3 + 3] = rgb
         return bytes(buf)
     if mode == "hires-color":
         w, h = 320, 200

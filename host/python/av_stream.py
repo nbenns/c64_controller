@@ -19,7 +19,7 @@ from host.python.bitmap import build_bitmap_packets
 from host.python.decoder import apply_chunk_to_ram, apply_packets_to_ram
 from host.python.palette import (
     C64BitmapFrame, encode_hires_color_frame, encode_hires_frame,
-    encode_hires_gray_frame, temporal_smooth,
+    encode_hires_gray_frame, encode_koala_live_frame, temporal_smooth,
 )
 from host.python.protocol import (
     DIGI_RATE_NTSC, DIGI_RATE_PAL, MAX_UCI_PACKET_BYTES, SID_CLOCK_NTSC,
@@ -32,15 +32,19 @@ from host.python.video_codec import (
     build_delta_chunks, build_delta_packets, build_digi_rate_chunk,
     build_hires_cell_chunks, build_quarter_charset, build_shade_charset,
     build_video_init_packets, build_xor_rle_chunks, encode_color_frame,
-    encode_quarter_frame, encode_shade_frame, generate_test_tone_u8,
-    generate_test_video, pack_chunks_to_packets,
+    encode_quarter_frame, encode_shade_color_frame, encode_shade_frame,
+    generate_test_tone_u8, generate_test_video, pack_chunks_to_packets,
 )
 
 def _start_ffmpeg_video(device: str, mode: str, fps: int, mirror: bool) -> subprocess.Popen:
     if mode in ("quarter", "shade"):
         w, h, pix = 80, 50, "gray"
+    elif mode == "shade-color":
+        w, h, pix = 80, 50, "rgb24"
     elif mode == "color":
         w, h, pix = 40, 25, "rgb24"
+    elif mode == "koala":
+        w, h, pix = 160, 200, "rgb24"
     elif mode == "hires-color":
         w, h, pix = 320, 200, "rgb24"
     else:
@@ -308,7 +312,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=6400, help="Target UDP port on C64")
     parser.add_argument("--source-port", type=int, default=6400, help="Local UDP source port (6400)")
     parser.add_argument("--ntsc", action="store_true", help="NTSC timing (3576 Hz digi); default PAL (3445 Hz)")
-    parser.add_argument("--mode", choices=["shade", "quarter", "color", "hires", "hires-gray", "hires-color"], default="shade",
+    parser.add_argument("--mode", choices=["shade", "shade-color", "quarter", "color", "koala", "hires", "hires-gray", "hires-color"], default="shade",
                         help="Video mode (default: shade 80x50 4-level grayscale)")
     parser.add_argument("--hires-style", choices=["clean", "wide", "dither"], default="clean",
                         help="Hires encoding style: clean (fast crisp), wide (160x100 2x2), dither (Bayer)")
@@ -363,12 +367,12 @@ def main() -> None:
     if args.fps > 0:
         target_fps = args.fps
     elif args.full_frame:
-        target_fps = 8 if args.mode in ("shade", "quarter", "color") else 2
+        target_fps = 6 if args.mode == "shade-color" else 8 if args.mode in ("shade", "quarter", "color") else 2
     else:
-        target_fps = 15 if args.mode in ("shade", "quarter", "color") else 6
+        target_fps = 10 if args.mode == "shade-color" else 15 if args.mode in ("shade", "quarter", "color") else 6
     video_dt = 1.0 / target_fps
-    base_addr = QUARTER_SCR_ADDR if args.mode in ("shade", "quarter") else COLOR_RAM_ADDR if args.mode == "color" else HIRES_BMP_ADDR
-    max_vid_bytes = 1200 if args.mode in ("shade", "quarter", "color") else 1400
+    base_addr = QUARTER_SCR_ADDR if args.mode in ("shade", "shade-color", "quarter") else COLOR_RAM_ADDR if args.mode == "color" else HIRES_BMP_ADDR
+    max_vid_bytes = 1200 if args.mode in ("shade", "shade-color", "quarter", "color") else 1400
     thresh_state = [-1.0]
 
     client = UdpClient(args.host, args.port, args.source_port)
@@ -385,8 +389,12 @@ def main() -> None:
     if not args.test_pattern:
         if args.mode in ("shade", "quarter"):
             v_bytes = 80 * 50
+        elif args.mode == "shade-color":
+            v_bytes = 80 * 50 * 3
         elif args.mode == "color":
             v_bytes = 40 * 25 * 3
+        elif args.mode == "koala":
+            v_bytes = 160 * 200 * 3
         elif args.mode == "hires-color":
             v_bytes = 320 * 200 * 3
         else:
@@ -420,6 +428,7 @@ def main() -> None:
         tone_state = [0.0, 0]
         prev_encoded: bytes | None = None
         prev_screen: bytes | None = None
+        prev_color: bytes | None = None
         prev_raw_v: bytes | None = None
         full_bank_idx = 0
         opened_tx_sock = False
@@ -526,16 +535,20 @@ def main() -> None:
                         pass
                 if raw_v is not None:
                     sp_cnt = sn_cnt = 0
-                    if args.full_frame and args.mode in ("hires", "hires-gray", "hires-color"):
+                    if args.full_frame and args.mode in ("koala", "hires", "hires-gray", "hires-color"):
                         # Full stateless double-buffered keyframe into hidden VIC bank (1 <-> 2), atomic FLIP!
-                        if args.mode == "hires-color":
+                        if args.mode == "koala":
+                            ff_obj = encode_koala_live_frame(raw_v, bg_color=0, cell_diff_bits=0)
+                        elif args.mode == "hires-color":
                             ff_bmp, ff_scr = encode_hires_color_frame(
                                 raw_v, style=args.hires_style, brightness=args.brightness, cell_diff_bits=0,
                             )
+                            ff_obj = C64BitmapFrame(mode="hires", bitmap=ff_bmp, screen=ff_scr, color_ram=None, bg_color=0)
                         elif args.mode == "hires-gray":
                             ff_bmp, ff_scr = encode_hires_gray_frame(
                                 raw_v, style=args.hires_style, brightness=args.brightness, cell_diff_bits=0,
                             )
+                            ff_obj = C64BitmapFrame(mode="hires", bitmap=ff_bmp, screen=ff_scr, color_ram=None, bg_color=0)
                         else:
                             ff_bmp = encode_hires_frame(
                                 raw_v, style=args.hires_style, threshold=args.threshold,
@@ -543,10 +556,40 @@ def main() -> None:
                             )
                             tint = args.color & 0x0F
                             ff_scr = bytes([(tint << 4) | 0x00]) * 1000
+                            ff_obj = C64BitmapFrame(mode="hires", bitmap=ff_bmp, screen=ff_scr, color_ram=None, bg_color=0)
                         full_bank_idx ^= 1
-                        ff_obj = C64BitmapFrame(mode="hires", bitmap=ff_bmp, screen=ff_scr, color_ram=None, bg_color=0)
                         full_pkts, seq = build_bitmap_packets(ff_obj, bank_idx=full_bank_idx, start_seq=seq, clear_overlays=False)
                         sn_cnt = len(full_pkts)
+                    elif args.mode == "shade-color":
+                        sc_codes, sc_cols = encode_shade_color_frame(
+                            raw_v,
+                            None if args.full_frame else prev_encoded,
+                            None if args.full_frame else prev_color,
+                        )
+                        c_ch, prev_color, sp_c, sn_c = build_delta_chunks(
+                            COLOR_RAM_ADDR, sc_cols, None if args.full_frame else prev_color,
+                            max_bytes=600 if args.full_frame else 480, is_nibble=True,
+                        )
+                        s_budget = max(400, (2000 if args.full_frame else max_vid_bytes) - sum(len(c) for c in c_ch))
+                        s_ch, prev_encoded, sp_cnt, sn_cnt = build_delta_chunks(
+                            base_addr, sc_codes, None if args.full_frame else prev_encoded, max_bytes=s_budget,
+                        )
+                        vid_chunks = c_ch + s_ch
+                        sp_cnt += sp_c
+                        sn_cnt += sn_c
+                    elif args.mode == "koala":
+                        kf = encode_koala_live_frame(raw_v, bg_color=0, prev_bitmap=prev_encoded, prev_screen=prev_screen, prev_color=prev_color)
+                        assert kf.color_ram is not None
+                        c_ch, prev_color, sp_c, sn_c = build_delta_chunks(COLOR_RAM_ADDR, kf.color_ram, prev_color, max_bytes=360, is_nibble=True)
+                        a_ch, prev_screen, sp_a, sn_a = build_delta_chunks(HIRES_SCR_ADDR, kf.screen, prev_screen, max_bytes=360)
+                        b_budget = max(360, max_vid_bytes - sum(len(c) for c in c_ch) - sum(len(c) for c in a_ch))
+                        if prev_encoded is None or args.no_xor:
+                            b_ch, prev_encoded, sp_cnt, sn_cnt = build_hires_cell_chunks(base_addr, kf.bitmap, prev_encoded, max_bytes=b_budget)
+                        else:
+                            b_ch, prev_encoded, sp_cnt, sn_cnt = build_xor_rle_chunks(base_addr, kf.bitmap, prev_encoded, max_bytes=b_budget)
+                        vid_chunks = c_ch + a_ch + b_ch
+                        sp_cnt += sp_c + sp_a
+                        sn_cnt += sn_c + sn_a
                     elif args.mode == "shade":
                         encoded = encode_shade_frame(raw_v, None if args.full_frame else prev_encoded)
                         vid_chunks, prev_encoded, sp_cnt, sn_cnt = build_delta_chunks(
@@ -675,7 +718,7 @@ def main() -> None:
                     if vid_chunks:
                         stat_vid_bytes += len(p)
                     if not ack_active:
-                        min_d = 0.015 if args.mode in ("hires", "hires-gray", "hires-color") else 0.010
+                        min_d = 0.015 if args.mode in ("koala", "hires", "hires-gray", "hires-color") else 0.010
                         time.sleep(max(min_d, len(p) * us_per_byte))
                     elif idx_p + 1 < len(pkts):
                         # Tiny spacing only between packets inside a multi-packet burst

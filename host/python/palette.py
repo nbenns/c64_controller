@@ -377,6 +377,107 @@ def encode_hires_gray_frame(
     return bytes(out_bmp), bytes(out_scr)
 
 
+def encode_koala_live_frame(
+    rgb_160x200: bytes,
+    bg_color: int = 0,
+    prev_bitmap: bytes | None = None,
+    prev_screen: bytes | None = None,
+    prev_color: bytes | None = None,
+    cell_diff_bits: int = 6,
+) -> C64BitmapFrame:
+    """Fast real-time 160x200 Koala multicolor encoder (1 global bg + 3 colors per 8x8 cell).
+
+    Uses the 4-bit/channel RGB->C64 LUT for real-time webcam/YouTube streaming (~10 ms/frame).
+    """
+    if len(rgb_160x200) != 160 * 200 * 3:
+        raise ValueError(f"Expected 96000 bytes (160x200 RGB24), got {len(rgb_160x200)}")
+    lut = _get_rgb4_lut()
+    bg = bg_color & 0x0F
+    bg_rgb = C64_PALETTE[bg]
+    out_bmp = bytearray(8000)
+    out_scr = bytearray(1000)
+    out_col = bytearray(1000)
+    use_prev = (
+        prev_bitmap is not None
+        and prev_screen is not None
+        and prev_color is not None
+        and len(prev_bitmap) == 8000
+        and len(prev_screen) == 1000
+        and len(prev_color) == 1000
+        and cell_diff_bits > 0
+    )
+
+    # Pre-map 160x200 pixels once via LUT? Do per cell to avoid extra allocation & stay cache-hot
+    for cy in range(25):
+        for cx in range(40):
+            cell = cy * 40 + cx
+            base = cell * 8
+            x0 = cx * 4
+            y0 = cy * 8
+            counts: dict[int, int] = {}
+            cell_c = [0] * 32
+            k = 0
+            for py in range(8):
+                row_off = (y0 + py) * 480 + x0 * 3
+                for px in range(4):
+                    off = row_off + px * 3
+                    c = lut[((rgb_160x200[off] & 0xF0) << 4) | (rgb_160x200[off + 1] & 0xF0) | (rgb_160x200[off + 2] >> 4)]
+                    cell_c[k] = c
+                    k += 1
+                    if c != bg:
+                        counts[c] = counts.get(c, 0) + 1
+
+            top = [c for c, _ in sorted(counts.items(), key=lambda kv: kv[1], reverse=True)[:3]]
+            while len(top) < 3:
+                top.append(0)
+            c1, c2, c3 = top[0], top[1], top[2]
+            out_scr[cell] = (c1 << 4) | c2
+            out_col[cell] = c3
+
+            # Map each of the 4x8 multicolor pixels to nearest of (bg, c1, c2, c3) -> 2-bit code
+            pal = (bg, c1, c2, c3)
+            pal_rgb = (bg_rgb, C64_PALETTE[c1], C64_PALETTE[c2], C64_PALETTE[c3])
+            c_map = {bg: 0, c1: 1, c2: 2, c3: 3}
+            diff_bits = 0
+            for py in range(8):
+                byte = 0
+                rbase = py * 4
+                for px in range(4):
+                    c = cell_c[rbase + px]
+                    code = c_map.get(c)
+                    if code is None:
+                        rgb = C64_PALETTE[c]
+                        best_i = 0
+                        best_d = color_dist2(rgb, pal_rgb[0])
+                        for i in range(1, 4):
+                            d = color_dist2(rgb, pal_rgb[i])
+                            if d < best_d:
+                                best_d = d
+                                best_i = i
+                        code = best_i
+                        c_map[c] = code
+                    byte |= code << (6 - px * 2)
+                out_bmp[base + py] = byte
+                if use_prev:
+                    diff_bits += (byte ^ prev_bitmap[base + py]).bit_count()
+
+            if (
+                use_prev
+                and out_scr[cell] == prev_screen[cell]
+                and out_col[cell] == prev_color[cell]
+                and diff_bits < cell_diff_bits
+            ):
+                out_bmp[base : base + 8] = prev_bitmap[base : base + 8]
+
+    return C64BitmapFrame(
+        mode="koala",
+        bitmap=bytes(out_bmp),
+        screen=bytes(out_scr),
+        color_ram=bytes(out_col),
+        bg_color=bg,
+    )
+
+
 def load_koala(path: str) -> C64BitmapFrame:
     """Load a native Koala Painter (.kla / .koa) file (10003 B with load addr or 10001 B raw)."""
     with open(path, "rb") as f:
