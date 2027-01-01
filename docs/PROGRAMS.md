@@ -1,6 +1,6 @@
 # Host Programs & CLI Reference
 
-Complete parameter reference for all **17 host programs** (Python modules in `host/python/` and 16 matching Rust binaries in `host/rust/target/release/`), the **MCP server** (`host/python/mcp_server.py`), and hardware setup/deploy helpers.
+Complete parameter reference for all **18 host programs** (Python modules in `host/python/` and 16 matching Rust binaries in `host/rust/target/release/`), the **MCP server** (`host/python/mcp_server.py`), and hardware setup/deploy helpers.
 
 All programs talk to `c64/engine.prg` over UDP port **6400** (source port must also be **6400** because Ultimate II+ UCI UDP sockets filter by source port).
 
@@ -38,6 +38,7 @@ All programs talk to `c64/engine.prg` over UDP port **6400** (source port must a
 | [Crypt of Ether](#15-dungeonpy--c64-dungeon) | `host.python.dungeon` | `c64-dungeon` | 2-player 4×4 dungeon crawler (C64 P1 + Web CRT or 2nd C64 P2) |
 | [Denthor #19 Fire](#16-firepy--c64-fire) | `host.python.fire` | `c64-fire` | Real-time flame effect (`--res low` 40×25 or `--res high` 80×50 shade) |
 | [OpenCode AI Terminal](#17-ai_chatpy) | `host.python.ai_chat` | — | Interactive AI chat on the C64 keyboard powered by `opencode run`, optional SID TTS |
+| [YouTube Live Streamer](#18-youtubepy) | `host.python.youtube` | — | Stream YouTube URLs, direct URLs, or local video files live with `DIGI_PCM` audio |
 
 > **Common defaults:** Unless noted otherwise, `--host` defaults to the target C64 IP (pass your C64's IP explicitly, e.g., `--host <C64_IP>`), `--port` defaults to `6400`, `--source-port` defaults to `6400`, and timing defaults to **PAL (50 Hz)** unless `--ntsc` (**60 Hz**) is passed. All Python modules support `--test` for offline self-tests.
 
@@ -531,6 +532,47 @@ python3 -m host.python.ai_chat --host <C64_IP> --ntsc --standalone
 | `--voice-rate` | `4800` | `DIGI_PCM` sample rate in Hz (`1500..6000`) |
 | `--no-sound` | off | Disable keyboard click & chime SFX |
 | `--dry-run` | off | Do not transmit UDP packets |
+| `--test` | off | Run self-tests |
+
+---
+
+## 18. `youtube.py`
+Stream **YouTube videos**, direct media URLs (`.mp4`/`.mkv`/`.webm`/`.m3u8`), or local video files live to the C64 with synchronized 4-bit `DIGI_PCM` audio, `ACK_REQ` flow control (auto-opens `ZP_TX_SOCK` on fw `3.16+`), and all 6 C64 video modes (`shade`, `quarter`, `color`, `hires`, `hires-gray`, `hires-color`).
+
+**Prerequisites:** `sudo dnf install -y yt-dlp ffmpeg` *(Fedora; `yt-dlp` is only needed for YouTube/page URLs — local files and direct `.mp4` URLs only need `ffmpeg`)*.
+
+```bash
+python3 -m host.python.youtube --host <C64_IP> --ntsc --crop-43 "https://www.youtube.com/watch?v=..."
+python3 -m host.python.youtube --host <C64_IP> --ntsc --mode color --crop-43 "<URL>"
+python3 -m host.python.youtube --host <C64_IP> --ntsc --mode hires-gray --full-frame --crop-43 "<URL>"
+python3 -m host.python.youtube --host <C64_IP> --ntsc --start 0:30 --duration 60 "<URL>"
+python3 -m host.python.youtube --host <C64_IP> --ntsc clip.mp4
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `source` | — | YouTube URL, direct video URL, or local video file path |
+| `--host` | `192.168.1.64` | Ultimate II+ IP address |
+| `--port` / `--source-port` | `6400` | Target / local UDP port |
+| `--ntsc` | off | Use NTSC timing (default PAL) |
+| `--mode` | `shade` | `shade`, `quarter`, `color`, `hires`, `hires-gray`, `hires-color` |
+| `--hires-style` | `wide` | `clean`, `wide`, `dither` for `hires*` modes |
+| `--brightness` | `1.1` | Luma multiplier for `hires*` modes |
+| `--attr-deadband` | `18` | Per-cell `$4000` hysteresis in `hires-gray` / `hires-color` delta mode |
+| `--full-frame` | off | Double-buffered full frame refresh (Bank 1 ↔ 2 for `hires*`) |
+| `--no-xor` / `--interlace` | off | Stateless cell updates / alternate scanlines in `hires*` delta mode |
+| `--crop-43` | off | Center-crop 16:9 YouTube video to authentic 4:3 C64 aspect ratio |
+| `--color` | `1` | Tint color `0..15` for `quarter` / `hires` |
+| `--fps` | auto | `12`/`5` in delta mode, `8`/`2` with `--full-frame` |
+| `--start` | — | Seek start timestamp (e.g. `0:30` or `01:15:00`) |
+| `--duration` | `0` | Max seconds to play (`0` = full video) |
+| `--max-height` | `480` | Max `yt-dlp` source video height |
+| `--no-audio` | off | Disable `DIGI_PCM` audio |
+| `--audio-rate` | `3600` | 4-bit digi sample rate in Hz (`1500..6000`) |
+| `--gain` | `1.0` | Audio gain multiplier |
+| `--pkt-delay-us` | `85` | Open-loop pacing delay µs/byte (when `--no-ack`) |
+| `--no-ack` | off | Disable `ACK_REQ` flow control |
+| `--test-pattern` | off | Stream synthetic video/audio without a URL |
 | `--test` | off | Run self-tests |
 
 ---

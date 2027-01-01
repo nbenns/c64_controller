@@ -19,7 +19,7 @@ See **[docs/PROGRAMS.md](docs/PROGRAMS.md)** for full CLI flags, controls, and e
 ## Project Layout
 - **`c64/src/`** — Modular `ca65` receiver (`engine.s`, `zp.inc`, `chunks.inc`, `input.inc`, `reu.inc`, `uci.inc`, `irq.inc`, `diag.inc`, `ui.inc`).
 - **`host/c/`** — Zero-heap C99 ABI library (`libc64streamer.so`) + C test binary.
-- **`host/python/`** — Core SDK (`protocol.py`, `transport.py`, `decoder.py`, `palette.py`, `video_codec.py`, `client.py`, `canvas.py`, `mcp_server.py`) and 17 runnable CLI programs (incl. `ai_chat.py` OpenCode AI Terminal).
+- **`host/python/`** — Core SDK (`protocol.py`, `transport.py`, `decoder.py`, `palette.py`, `video_codec.py`, `client.py`, `canvas.py`, `mcp_server.py`) and 18 runnable CLI programs (incl. `ai_chat.py` OpenCode AI Terminal and `youtube.py` live streamer).
 - **`host/rust/`** — Zero-external-dependency Rust crate linking `libc64streamer.so` with 16 matching binaries (`host/rust/target/release/c64-*`).
 - **`scripts/`** — `verify_vice.py` (full test runner), `run_vice.py` (launch Flatpak VICE), `deploy_c64.py` (FTP upload).
 - **`tools/`** — `discover_c64.py` (LAN scanner), `check_consistency.py` (cross-language checks), `test_uci_prg.py` (6502 CPU + UCI/VIC/CIA/REU simulator).
