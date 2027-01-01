@@ -220,9 +220,12 @@ def build_ffmpeg_audio_cmd(
 ) -> list[str]:
     # Keep the 24 dB/oct brickwall that eliminated beeps/boops, relax agate (so soft words
     # never cut out), and lift speech makeup slightly so quiet syllables stay above 4-bit 1-LSB.
-    lp = min(1850, int(sample_rate * 0.43))
+    # Steep 24 dB/oct brickwall + gentle vocal presence EQ (keeps voices bright & intelligible,
+    # while blocking >Nyquist aliases that cause beeps/boops).
+    lp = min(2250, int(sample_rate * 0.44))
     af = (
         f"highpass=f=220:p=2,lowpass=f={lp}:p=2,lowpass=f={lp}:p=2,"
+        "equalizer=f=1400:t=q:w=1.2:g=4,"
         "agate=threshold=0.010:ratio=2:attack=3:release=180,"
         "acompressor=threshold=0.10:ratio=3:attack=6:release=140:makeup=2.8,"
         "alimiter=limit=0.92"
@@ -359,8 +362,8 @@ def main() -> None:
     parser.add_argument("--cookies-from-browser", help="Pass browser cookies to yt-dlp (e.g. firefox, chrome)")
     parser.add_argument("--no-audio", action="store_true", help="Disable 4-bit DIGI_PCM audio")
     parser.add_argument("--audio-only", action="store_true", help="Stream audio only (skips video init & frames for isolation testing)")
-    parser.add_argument("--audio-rate", type=int, default=0,
-                        help="4-bit digi sample rate in Hz (0 = native 3576 NTSC / 3445 PAL; exact pitch)")
+    parser.add_argument("--audio-rate", type=int, default=5000,
+                        help="4-bit digi sample rate in Hz (1500..6000, default: 5000 bright voice; 0 = native 3576/3445)")
     parser.add_argument("--gain", type=float, default=1.0, help="Audio gain multiplier for 4-bit digi (default: 1.0)")
     parser.add_argument("--pkt-delay-us", type=int, default=85, help="Open-loop pacing delay us/byte (no-ack)")
     parser.add_argument("--no-ack", action="store_true", help="Disable ACK_REQ flow control")
