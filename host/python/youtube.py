@@ -25,6 +25,7 @@ import queue
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -141,10 +142,13 @@ def build_ytdlp_video_cmd(
     max_height: int = 360,
     start: str | None = None,
     cookies_from_browser: str | None = None,
+    temp_dir: str | None = None,
 ) -> list[str]:
     """Stream video-only to stdout, preferring HLS (m3u8) to avoid YouTube DASH 403s."""
     fmt = f"bv*[height<={max_height}][protocol^=m3u8]/b[height<={max_height}]/bv*[height<={max_height}]/bv*/b"
     cmd = ["yt-dlp", "--no-playlist", "--quiet", "--no-warnings", "-f", fmt]
+    if temp_dir:
+        cmd.extend(["-P", f"temp:{temp_dir}"])
     if start:
         cmd.extend(["--download-sections", f"*{start}-inf"])
     if cookies_from_browser:
@@ -157,10 +161,13 @@ def build_ytdlp_audio_cmd(
     source: str,
     start: str | None = None,
     cookies_from_browser: str | None = None,
+    temp_dir: str | None = None,
 ) -> list[str]:
-    """Stream audio-only to stdout (prefer HLS/webm, which avoid YouTube 403s)."""
-    fmt = "ba[protocol^=m3u8]/ba[ext=webm]/ba"
+    """Stream audio-only to stdout, preferring clean single-stream webm/m4a (no HLS fragment races)."""
+    fmt = "ba[ext=webm][protocol=https]/ba[ext=m4a][protocol=https]/ba[protocol^=m3u8]/ba"
     cmd = ["yt-dlp", "--no-playlist", "--quiet", "--no-warnings", "-f", fmt]
+    if temp_dir:
+        cmd.extend(["-P", f"temp:{temp_dir}"])
     if start:
         cmd.extend(["--download-sections", f"*{start}-inf"])
     if cookies_from_browser:
@@ -259,10 +266,10 @@ def run_self_tests() -> None:
     assert "pipe:0" in vcmd and "crop=ih*4/3:ih" in ",".join(vcmd)
     acmd = build_ffmpeg_audio_cmd("pipe:0", 3600, duration=15)
     assert "pipe:0" in acmd and "3600" in acmd
-    yv = build_ytdlp_video_cmd("https://youtu.be/abc", max_height=360, start="0:30", cookies_from_browser="firefox")
-    assert "protocol^=m3u8" in " ".join(yv) and "-o" in yv and "--cookies-from-browser" in yv
-    ya = build_ytdlp_audio_cmd("https://youtu.be/abc", start="0:30")
-    assert "ba[protocol^=m3u8]" in " ".join(ya) and "-o" in ya
+    yv = build_ytdlp_video_cmd("https://youtu.be/abc", max_height=360, start="0:30", cookies_from_browser="firefox", temp_dir="/tmp/v")
+    assert "protocol^=m3u8" in " ".join(yv) and "temp:/tmp/v" in yv and "--cookies-from-browser" in yv
+    ya = build_ytdlp_audio_cmd("https://youtu.be/abc", start="0:30", temp_dir="/tmp/a")
+    assert "ba[ext=webm]" in " ".join(ya) and "temp:/tmp/a" in ya
 
     for mode in ("shade", "quarter", "color", "hires", "hires-gray", "hires-color"):
         w, h, pix = mode_geometry(mode)
@@ -362,6 +369,8 @@ def main() -> None:
     yta_proc: subprocess.Popen | None = None
     vid_proc: subprocess.Popen | None = None
     aud_proc: subprocess.Popen | None = None
+    ytv_tmp: str | None = None
+    yta_tmp: str | None = None
     vid_eof = threading.Event()
     aud_eof = threading.Event()
 
@@ -371,8 +380,9 @@ def main() -> None:
 
     if not args.test_pattern:
         if use_ytdlp:
+            ytv_tmp = tempfile.mkdtemp(prefix="c64_ytv_")
             ytv_proc = subprocess.Popen(
-                build_ytdlp_video_cmd(args.source, max_height=args.max_height, start=args.start, cookies_from_browser=args.cookies_from_browser),
+                build_ytdlp_video_cmd(args.source, max_height=args.max_height, start=args.start, cookies_from_browser=args.cookies_from_browser, temp_dir=ytv_tmp),
                 stdout=subprocess.PIPE,
             )
             vid_proc = subprocess.Popen(
@@ -393,8 +403,9 @@ def main() -> None:
 
         if not args.no_audio:
             if use_ytdlp:
+                yta_tmp = tempfile.mkdtemp(prefix="c64_yta_")
                 yta_proc = subprocess.Popen(
-                    build_ytdlp_audio_cmd(args.source, start=args.start, cookies_from_browser=args.cookies_from_browser),
+                    build_ytdlp_audio_cmd(args.source, start=args.start, cookies_from_browser=args.cookies_from_browser, temp_dir=yta_tmp),
                     stdout=subprocess.PIPE,
                 )
                 aud_proc = subprocess.Popen(
@@ -652,6 +663,9 @@ def main() -> None:
                     proc.wait(timeout=1.0)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+        for td in (ytv_tmp, yta_tmp):
+            if td:
+                shutil.rmtree(td, ignore_errors=True)
         time.sleep(0.10)
         if opened_tx_sock:
             sock.sendto(build_packet(seq, [chunk_input_sub("0.0.0.0", port=0, interval=0)]), target)
