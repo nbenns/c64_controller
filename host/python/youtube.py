@@ -498,10 +498,11 @@ def main() -> None:
                         continue
                 sock.sendto(build_packet(seq, [chunk_digi_pcm(pack_u8_to_digi4(raw_a, gain=args.gain))]), target)
                 seq = (seq + 1) & 0xFF
+                time.sleep(0.020)
                 if primed == 0:
                     sock.sendto(build_packet(seq, [rate_chunk]), target)
                     seq = (seq + 1) & 0xFF
-                time.sleep(0.015)
+                    time.sleep(0.020)
                 primed += 1
 
         prev_encoded: bytes | None = None
@@ -551,11 +552,13 @@ def main() -> None:
                     next_a += audio_dt
                     if next_a < now - 0.50:
                         next_a = now
-                    # Send audio immediately on its own tiny packet so big video frames never starve it
+                    # Send audio immediately on its own tiny packet with spacing so it never collides with video
                     sock.sendto(build_packet(seq, [aud_chunk]), target)
                     seq = (seq + 1) & 0xFF
                     aud_chunk = None
                     sent_any = True
+                    time.sleep(0.010)
+                    continue
                 else:
                     stat_aud_miss += 1
 
