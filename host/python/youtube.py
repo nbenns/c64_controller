@@ -224,7 +224,7 @@ def build_ffmpeg_audio_cmd(
     af = (
         f"highpass=f=220:p=2,lowpass=f={lp}:p=2,lowpass=f={lp}:p=2,"
         "agate=threshold=0.010:ratio=2:attack=3:release=180,"
-        "acompressor=threshold=0.08:ratio=4:attack=4:release=140:makeup=4.5,"
+        "acompressor=threshold=0.10:ratio=3:attack=6:release=140:makeup=2.8,"
         "alimiter=limit=0.92"
     )
     cmd = ["ffmpeg", "-loglevel", "error"]
@@ -359,9 +359,9 @@ def main() -> None:
     parser.add_argument("--cookies-from-browser", help="Pass browser cookies to yt-dlp (e.g. firefox, chrome)")
     parser.add_argument("--no-audio", action="store_true", help="Disable 4-bit DIGI_PCM audio")
     parser.add_argument("--audio-only", action="store_true", help="Stream audio only (skips video init & frames for isolation testing)")
-    parser.add_argument("--audio-rate", type=int, default=4000,
-                        help="4-bit digi sample rate in Hz (1500..6000, default: 4000)")
-    parser.add_argument("--gain", type=float, default=1.2, help="Audio gain multiplier for 4-bit digi (default: 1.2)")
+    parser.add_argument("--audio-rate", type=int, default=0,
+                        help="4-bit digi sample rate in Hz (0 = native 3576 NTSC / 3445 PAL; exact pitch)")
+    parser.add_argument("--gain", type=float, default=1.0, help="Audio gain multiplier for 4-bit digi (default: 1.0)")
     parser.add_argument("--pkt-delay-us", type=int, default=85, help="Open-loop pacing delay us/byte (no-ack)")
     parser.add_argument("--no-ack", action="store_true", help="Disable ACK_REQ flow control")
     parser.add_argument("--test-pattern", action="store_true", help="Stream synthetic test video/audio (no URL needed)")
@@ -562,9 +562,22 @@ def main() -> None:
                 seq = (seq + 1) & 0xFF
                 time.sleep(0.020)
                 if primed == 0:
-                    sock.sendto(build_packet(seq, [rate_chunk]), target)
-                    seq = (seq + 1) & 0xFF
-                    time.sleep(0.020)
+                    # Send rate_chunk reliably (twice, with ACK wait when active) so pitch is exact
+                    for _ in range(2 if not ack_active else 1):
+                        sock.sendto(build_packet(seq, [rate_chunk]), target)
+                        seq = (seq + 1) & 0xFF
+                        time.sleep(0.020)
+                    if ack_active:
+                        sock.sendto(build_packet(seq, [rate_chunk, chunk_ack_req(ack_tok)]), target)
+                        seq = (seq + 1) & 0xFF
+                        w_end = time.monotonic() + 0.15
+                        while time.monotonic() < w_end:
+                            _, got_t = client.poll_replies()
+                            target = client.target
+                            if got_t == ack_tok:
+                                break
+                            time.sleep(0.003)
+                        ack_tok = (ack_tok + 1) & 0xFF
                 primed += 1
 
         prev_encoded: bytes | None = None
